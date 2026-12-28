@@ -264,6 +264,23 @@ export function createCampaignController(campaignService: CampaignService) {
       }
     },
 
+    async getModeration(req: Request, res: Response, next: NextFunction): Promise<void> {
+      try {
+        const result = await campaignService.getModerationCampaignById(
+          req.user!,
+          String(req.params.campaignId)
+        );
+        res.status(HTTP_STATUS.OK).json({
+          success: true,
+          message: "Campaign retrieved for moderation review",
+          requestId: req.requestId,
+          data: result,
+        });
+      } catch (err) {
+        next(err);
+      }
+    },
+
     async moderate(req: Request, res: Response, next: NextFunction): Promise<void> {
       try {
         const campaign = await campaignService.moderateCampaign({

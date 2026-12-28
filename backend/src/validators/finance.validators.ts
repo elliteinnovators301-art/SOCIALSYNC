@@ -79,6 +79,12 @@ export const listExpensesQuerySchema = paginationQuerySchema.extend({
   verificationStatus: z.enum(EXPENSE_VERIFICATION_STATUSES).optional(),
 });
 
+export const listModerationExpensesQuerySchema = paginationQuerySchema.extend({
+  ngoProfileId: objectIdSchema.optional(),
+  campaignId: objectIdSchema.optional(),
+  verificationStatus: z.enum(EXPENSE_VERIFICATION_STATUSES).optional(),
+});
+
 const distributedItemSchema = z
   .object({
     resourceName: z.string().trim().min(2).max(160),
@@ -138,6 +144,17 @@ export const listImpactReportsQuerySchema = paginationQuerySchema.extend({
   campaignId: objectIdSchema.optional(),
   verificationStatus: z.enum(IMPACT_REPORT_STATUSES).optional(),
 });
+
+/**
+ * Moderation queue excludes private NGO `DRAFT` impact reports so unsubmitted
+ * drafts cannot be enumerated before submission.
+ */
+export const listModerationImpactReportsQuerySchema =
+  paginationQuerySchema.extend({
+    ngoProfileId: objectIdSchema.optional(),
+    campaignId: objectIdSchema.optional(),
+    verificationStatus: z.enum(["PENDING", "VERIFIED", "REJECTED"]).optional(),
+  });
 
 export const listNotificationsQuerySchema = paginationQuerySchema.extend({
   isRead: z.enum(["true", "false"]).optional(),

@@ -72,15 +72,71 @@ export function createDonationController(donationService: DonationService) {
           "donationDate",
           "desc"
         );
+        const rawFrom =
+          typeof req.query.fromDate === "string" ? new Date(req.query.fromDate) : undefined;
+        const rawTo =
+          typeof req.query.toDate === "string" ? new Date(req.query.toDate) : undefined;
         const result = await donationService.listMyDonations(
           req.user!,
-          pagination
+          pagination,
+          {
+            status:
+              typeof req.query.status === "string"
+                ? (req.query.status as DonationStatus)
+                : undefined,
+            campaignId:
+              typeof req.query.campaignId === "string"
+                ? req.query.campaignId
+                : undefined,
+            fromDate:
+              rawFrom && !Number.isNaN(rawFrom.getTime()) ? rawFrom : undefined,
+            toDate: rawTo && !Number.isNaN(rawTo.getTime()) ? rawTo : undefined,
+          }
         );
         res.status(HTTP_STATUS.OK).json({
           success: true,
           message: "Your donations retrieved",
           requestId: req.requestId,
           data: result,
+        });
+      } catch (err) {
+        next(err);
+      }
+    },
+
+    async getMyDonationSummary(
+      req: Request,
+      res: Response,
+      next: NextFunction
+    ): Promise<void> {
+      try {
+        const summary = await donationService.getMyDonationSummary(req.user!);
+        res.status(HTTP_STATUS.OK).json({
+          success: true,
+          message: "Your donation summary retrieved",
+          requestId: req.requestId,
+          data: { summary },
+        });
+      } catch (err) {
+        next(err);
+      }
+    },
+
+    async getMyDonation(
+      req: Request,
+      res: Response,
+      next: NextFunction
+    ): Promise<void> {
+      try {
+        const donation = await donationService.getMyDonationById(
+          req.user!,
+          String(req.params.donationId)
+        );
+        res.status(HTTP_STATUS.OK).json({
+          success: true,
+          message: "Donation details retrieved",
+          requestId: req.requestId,
+          data: { donation },
         });
       } catch (err) {
         next(err);

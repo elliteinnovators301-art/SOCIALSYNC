@@ -6,6 +6,7 @@ import {
   CampaignUpdate,
   type ICampaignUpdate,
 } from "../models/CampaignUpdate";
+import { NGOProfile } from "../models/NGOProfile";
 import type { AuthenticatedUser } from "../types/auth.types";
 import type { TenantScope } from "../types/authz.types";
 import { ApiError } from "../utils/ApiError";
@@ -18,6 +19,10 @@ import { buildUniqueSlug } from "../utils/slug";
 import { isValidObjectIdString, withTenantFilter } from "../utils/tenantQuery";
 import { recordAuditLog } from "./audit.service";
 import { evaluateSeparationOfDuties } from "./authorization.service";
+import {
+  defaultNotificationService,
+  type NotificationService,
+} from "./notification.service";
 import type {
   CloseCampaignDto,
   CreateCampaignDto,
@@ -136,7 +141,14 @@ function parseId(value: string, label: string): Types.ObjectId {
   return new Types.ObjectId(value);
 }
 
-export function createCampaignService() {
+export interface CampaignServiceDeps {
+  notificationService?: Pick<NotificationService, "emitNotificationSafe">;
+}
+
+export function createCampaignService(deps: CampaignServiceDeps = {}) {
+  const notificationService =
+    deps.notificationService ?? defaultNotificationService;
+
   return {
     async listPublicCampaigns(
       pagination: ParsedPagination,
@@ -636,6 +648,74 @@ export function createCampaignService() {
       );
     },
 
+    /**
+     * Retrieves a single campaign (any non-deleted status) for platform
+     * moderation review. Enforces Separation of Duties (SoD) so moderators
+     * cannot review campaigns they created.
+     */
+    async getModerationCampaignById(
+      actor: AuthenticatedUser,
+      campaignId: string
+    ): Promise<{
+      campaign: TenantCampaignDto;
+      ngo?: {
+        id: string;
+        organizationName: string;
+        registrationNumber: string;
+        verificationStatus: string;
+        location: { city: string; state: string; country: string };
+      };
+    }> {
+      const id = parseId(campaignId, "campaignId");
+      const doc = await Campaign.findOne({ _id: id, isDeleted: false }).lean();
+      if (!doc) {
+        throw ApiError.notFound("Campaign not found");
+      }
+
+      const sod = evaluateSeparationOfDuties({
+        actorUserId: actor.id,
+        resourceOwnerOrSubmitterId: doc.createdByUserId.toString(),
+        action: "MODERATE_CAMPAIGN",
+      });
+      if (!sod.allowed) {
+        throw new ApiError(
+          HTTP_STATUS.FORBIDDEN,
+          "You cannot review a campaign you created",
+          ERROR_CODES.SOD_VIOLATION
+        );
+      }
+
+      const ngo = await NGOProfile.findOne({
+        _id: doc.ngoProfileId,
+        isDeleted: false,
+      })
+        .select(
+          "organizationName registrationNumber verificationStatus address.city address.state address.country"
+        )
+        .lean();
+
+      return {
+        campaign: toTenantCampaignDto(
+          doc as unknown as ICampaign & { _id: Types.ObjectId }
+        ),
+        ...(ngo
+          ? {
+              ngo: {
+                id: ngo._id.toString(),
+                organizationName: ngo.organizationName,
+                registrationNumber: ngo.registrationNumber,
+                verificationStatus: ngo.verificationStatus,
+                location: {
+                  city: ngo.address.city,
+                  state: ngo.address.state,
+                  country: ngo.address.country,
+                },
+              },
+            }
+          : {}),
+      };
+    },
+
     async moderateCampaign(input: {
       actor: AuthenticatedUser;
       campaignId: string;
@@ -701,6 +781,18 @@ export function createCampaignService() {
         entityId: id,
         requestId: input.requestId,
         ipAddress: input.ipAddress,
+      });
+
+      const safeTitle = updated.title.slice(0, 120);
+      const outcomeLabel =
+        input.dto.decision === "APPROVED" ? "approved" : "rejected";
+      await notificationService.emitNotificationSafe({
+        recipientUserId: updated.createdByUserId.toString(),
+        type: "CAMPAIGN_STATUS",
+        title: `Campaign ${outcomeLabel}`,
+        message: `Your campaign "${safeTitle}" was ${outcomeLabel} by moderation.`,
+        relatedEntityType: "Campaign",
+        relatedEntityId: updated._id.toString(),
       });
 
       return toTenantCampaignDto(

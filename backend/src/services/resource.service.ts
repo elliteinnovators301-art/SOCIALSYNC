@@ -1,5 +1,6 @@
 import mongoose, { Types, type ClientSession } from "mongoose";
 import type {
+  FulfillmentVerificationStatus,
   RequirementStatus,
   ResourceCategory,
   ResourceListingStatus,
@@ -10,6 +11,7 @@ import type {
 import { ERROR_CODES, HTTP_STATUS } from "../constants/httpStatus";
 import { Campaign } from "../models/Campaign";
 import { Contribution } from "../models/Contribution";
+import { NGOProfile } from "../models/NGOProfile";
 import { NGORequirement } from "../models/NGORequirement";
 import { RequirementFulfillment } from "../models/RequirementFulfillment";
 import { ResourceListing } from "../models/ResourceListing";
@@ -34,6 +36,10 @@ import {
 import { runInTransaction } from "../utils/transaction";
 import { recordAuditLog } from "./audit.service";
 import { evaluateSeparationOfDuties } from "./authorization.service";
+import {
+  defaultNotificationService,
+  type NotificationService,
+} from "./notification.service";
 import type {
   CreateFulfillmentDto,
   CreateRequirementDto,
@@ -73,12 +79,15 @@ function deriveListingStatus(
 export interface ResourceServiceDeps {
   startSession?: () => Promise<ClientSession>;
   now?: () => Date;
+  notificationService?: Pick<NotificationService, "emitNotificationSafe">;
 }
 
 export function createResourceService(deps: ResourceServiceDeps = {}) {
   const startSession =
     deps.startSession ?? (() => mongoose.connection.startSession());
   const nowFn = deps.now ?? (() => new Date());
+  const notificationService =
+    deps.notificationService ?? defaultNotificationService;
 
   return {
     // --- NGORequirement ---
@@ -108,7 +117,68 @@ export function createResourceService(deps: ResourceServiceDeps = {}) {
           .lean(),
         NGORequirement.countDocuments(query),
       ]);
-      return buildPaginatedResult(rows, total, pagination.page, pagination.limit);
+
+      const ngoIds = Array.from(new Set(rows.map((r) => r.ngoProfileId.toString())));
+      const campIds = Array.from(
+        new Set(
+          rows
+            .map((r) => (r.campaignId ? r.campaignId.toString() : null))
+            .filter((v): v is string => Boolean(v))
+        )
+      );
+
+      const [ngos, campaigns] = await Promise.all([
+        ngoIds.length > 0
+          ? NGOProfile.find({ _id: { $in: ngoIds }, isDeleted: false })
+              .select("organizationName verificationStatus")
+              .lean()
+          : [],
+        campIds.length > 0
+          ? Campaign.find({
+              _id: { $in: campIds },
+              isDeleted: false,
+              status: { $in: ["APPROVED", "ACTIVE", "COMPLETED"] },
+            })
+              .select("title status currency goalAmountMinor totalRaisedMinor")
+              .lean()
+          : [],
+      ]);
+
+      const ngoMap = new Map(ngos.map((n) => [n._id.toString(), n]));
+      const campMap = new Map(campaigns.map((c) => [c._id.toString(), c]));
+
+      const enriched = rows.map((row) => {
+        const ngo = ngoMap.get(row.ngoProfileId.toString());
+        const campaign = row.campaignId
+          ? campMap.get(row.campaignId.toString())
+          : undefined;
+        return {
+          ...row,
+          ...(ngo
+            ? {
+                ngo: {
+                  id: ngo._id.toString(),
+                  organizationName: ngo.organizationName,
+                  verificationStatus: ngo.verificationStatus,
+                },
+              }
+            : {}),
+          ...(campaign
+            ? {
+                campaign: {
+                  id: campaign._id.toString(),
+                  title: campaign.title,
+                  status: campaign.status,
+                  currency: campaign.currency,
+                  goalAmountMinor: campaign.goalAmountMinor,
+                  totalRaisedMinor: campaign.totalRaisedMinor,
+                },
+              }
+            : {}),
+        };
+      });
+
+      return buildPaginatedResult(enriched, total, pagination.page, pagination.limit);
     },
 
     async createRequirement(input: {
@@ -1151,6 +1221,116 @@ export function createResourceService(deps: ResourceServiceDeps = {}) {
       }
     },
 
+    /**
+     * Platform moderation queue for requirement fulfillments.
+     * Excludes records submitted by the requesting moderator to honor SoD.
+     */
+    async listModerationFulfillments(
+      actor: AuthenticatedUser,
+      pagination: ParsedPagination,
+      filters: {
+        verificationStatus?: FulfillmentVerificationStatus;
+        requirementId?: string;
+        ngoProfileId?: string;
+      } = {}
+    ) {
+      const actorObjId = parseId(actor.id, "actor userId");
+      const query: Record<string, unknown> = {
+        recordedBy: { $ne: actorObjId },
+      };
+      if (filters.verificationStatus) {
+        query.verificationStatus = filters.verificationStatus;
+      }
+      if (filters.requirementId && isValidObjectIdString(filters.requirementId)) {
+        query.requirementId = new Types.ObjectId(filters.requirementId);
+      }
+      if (filters.ngoProfileId && isValidObjectIdString(filters.ngoProfileId)) {
+        query.ngoProfileId = new Types.ObjectId(filters.ngoProfileId);
+      }
+
+      const [rows, total] = await Promise.all([
+        RequirementFulfillment.find(query)
+          .select(
+            "requirementId ngoProfileId contributionId resourceTransferId fulfilledQuantity unit fulfillmentDate verificationStatus evidenceUrls notes verifiedBy verifiedAt createdAt updatedAt"
+          )
+          .sort(pagination.sort)
+          .skip(pagination.skip)
+          .limit(pagination.limit)
+          .lean(),
+        RequirementFulfillment.countDocuments(query),
+      ]);
+
+      const reqIds = Array.from(new Set(rows.map((r) => r.requirementId.toString())));
+      const ngoIds = Array.from(new Set(rows.map((r) => r.ngoProfileId.toString())));
+
+      const [requirements, ngos] = await Promise.all([
+        reqIds.length > 0
+          ? NGORequirement.find({ _id: { $in: reqIds } })
+              .select("resourceName category urgency requiredQuantity onHandQuantity fulfilledQuantity shortageQuantity status")
+              .lean()
+          : [],
+        ngoIds.length > 0
+          ? NGOProfile.find({ _id: { $in: ngoIds }, isDeleted: false })
+              .select("organizationName verificationStatus")
+              .lean()
+          : [],
+      ]);
+
+      const reqMap = new Map(requirements.map((r) => [r._id.toString(), r]));
+      const ngoMap = new Map(ngos.map((n) => [n._id.toString(), n]));
+
+      const items = rows.map((row) => {
+        const reqInfo = reqMap.get(row.requirementId.toString());
+        const ngoInfo = ngoMap.get(row.ngoProfileId.toString());
+        return {
+          id: row._id.toString(),
+          requirementId: row.requirementId.toString(),
+          ngoProfileId: row.ngoProfileId.toString(),
+          ...(row.contributionId
+            ? { contributionId: row.contributionId.toString() }
+            : {}),
+          ...(row.resourceTransferId
+            ? { resourceTransferId: row.resourceTransferId.toString() }
+            : {}),
+          fulfilledQuantity: row.fulfilledQuantity,
+          unit: row.unit,
+          fulfillmentDate: row.fulfillmentDate,
+          verificationStatus: row.verificationStatus,
+          evidenceUrls: row.evidenceUrls ?? [],
+          ...(row.notes ? { notes: row.notes } : {}),
+          ...(row.verifiedBy ? { verifiedBy: row.verifiedBy.toString() } : {}),
+          ...(row.verifiedAt ? { verifiedAt: row.verifiedAt } : {}),
+          ...(row.createdAt ? { createdAt: row.createdAt } : {}),
+          ...(reqInfo
+            ? {
+                requirement: {
+                  id: reqInfo._id.toString(),
+                  resourceName: reqInfo.resourceName,
+                  category: reqInfo.category,
+                  urgency: reqInfo.urgency,
+                  requiredQuantity: reqInfo.requiredQuantity,
+                  onHandQuantity: reqInfo.onHandQuantity,
+                  fulfilledQuantity: reqInfo.fulfilledQuantity,
+                  shortageQuantity: reqInfo.shortageQuantity,
+                  status: reqInfo.status,
+                },
+              }
+            : {}),
+          ...(ngoInfo
+            ? {
+                ngo: {
+                  id: ngoInfo._id.toString(),
+                  organizationName: ngoInfo.organizationName,
+                  verificationStatus: ngoInfo.verificationStatus,
+                },
+              }
+            : {}),
+        };
+      });
+
+      return buildPaginatedResult(items, total, pagination.page, pagination.limit);
+    },
+
     async verifyFulfillment(input: {
       actor: AuthenticatedUser;
       fulfillmentId: string;
@@ -1277,6 +1457,17 @@ export function createResourceService(deps: ResourceServiceDeps = {}) {
           fulfillment: updatedFulfillment,
           requirement: updatedRequirement,
         };
+      });
+
+      // Post-commit non-blocking notification outside MongoDB transaction.
+      const decisionLabel = input.dto.decision.toLowerCase();
+      await notificationService.emitNotificationSafe({
+        recipientUserId: tx.value.fulfillment.recordedBy.toString(),
+        type: "MODERATION",
+        title: `Fulfillment ${decisionLabel}`,
+        message: `Your recorded requirement fulfillment (${tx.value.fulfillment.fulfilledQuantity} ${tx.value.fulfillment.unit}) was marked ${input.dto.decision} by moderation.`,
+        relatedEntityType: "RequirementFulfillment",
+        relatedEntityId: tx.value.fulfillment._id.toString(),
       });
 
       return tx.value;

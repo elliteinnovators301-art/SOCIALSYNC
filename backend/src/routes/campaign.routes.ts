@@ -148,6 +148,15 @@ export function createCampaignRouter(
     controller.listModeration
   );
 
+  router.get(
+    "/moderation/campaigns/:campaignId",
+    options.authenticate,
+    requireSystemRole("PLATFORM_ADMIN", "MODERATOR"),
+    requirePermission(PERMISSIONS.CAMPAIGN_READ_ANY, "PLATFORM"),
+    validateRequest({ params: campaignIdParamSchema }),
+    controller.getModeration
+  );
+
   router.post(
     "/moderation/campaigns/:campaignId/decide",
     options.authenticate,

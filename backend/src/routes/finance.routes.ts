@@ -23,6 +23,8 @@ import {
   impactReportIdParamSchema,
   listExpensesQuerySchema,
   listImpactReportsQuerySchema,
+  listModerationExpensesQuerySchema,
+  listModerationImpactReportsQuerySchema,
   listNotificationsQuerySchema,
   ngoExpenseParamsSchema,
   ngoImpactReportParamsSchema,
@@ -91,6 +93,22 @@ export function createFinanceRouter(
     }),
     controller.voidExpense
   );
+  router.get(
+    "/moderation/expenses",
+    options.authenticate,
+    requireSystemRole("PLATFORM_ADMIN", "MODERATOR"),
+    requirePermission(PERMISSIONS.EXPENSE_VERIFY, "PLATFORM"),
+    validateRequest({ query: listModerationExpensesQuerySchema }),
+    controller.listModerationExpenses
+  );
+  router.get(
+    "/moderation/expenses/:expenseId/receipt",
+    options.authenticate,
+    requireSystemRole("PLATFORM_ADMIN", "MODERATOR"),
+    requirePermission(PERMISSIONS.EXPENSE_READ_RECEIPT, "PLATFORM"),
+    validateRequest({ params: expenseIdParamSchema }),
+    controller.getModerationExpenseReceipt
+  );
   router.post(
     "/moderation/expenses/:expenseId/verify",
     options.authenticate,
@@ -152,6 +170,14 @@ export function createFinanceRouter(
     requirePermission(PERMISSIONS.IMPACT_SUBMIT, "NGO"),
     validateRequest({ params: ngoImpactReportParamsSchema }),
     controller.submitImpactReport
+  );
+  router.get(
+    "/moderation/impact-reports",
+    options.authenticate,
+    requireSystemRole("PLATFORM_ADMIN", "MODERATOR"),
+    requirePermission(PERMISSIONS.IMPACT_VERIFY, "PLATFORM"),
+    validateRequest({ query: listModerationImpactReportsQuerySchema }),
+    controller.listModerationImpactReports
   );
   router.post(
     "/moderation/impact-reports/:reportId/verify",

@@ -50,6 +50,18 @@ export const listTenantDonationsQuerySchema = paginationQuerySchema.extend({
   campaignId: objectIdSchema.optional(),
 });
 
+export const listMyDonationsQuerySchema = paginationQuerySchema
+  .extend({
+    status: z.enum(DONATION_STATUSES).optional(),
+    campaignId: objectIdSchema.optional(),
+    fromDate: z.coerce.date().optional(),
+    toDate: z.coerce.date().optional(),
+  })
+  .refine((d) => !d.fromDate || !d.toDate || d.toDate >= d.fromDate, {
+    message: "toDate must be greater than or equal to fromDate",
+    path: ["toDate"],
+  });
+
 export const createContributionSchema = z
   .object({
     requirementId: objectIdSchema,

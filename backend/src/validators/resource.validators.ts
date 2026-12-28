@@ -1,5 +1,6 @@
 import { z } from "zod";
 import {
+  FULFILLMENT_VERIFICATION_STATUSES,
   REQUIREMENT_STATUSES,
   RESOURCE_CATEGORIES,
   RESOURCE_CONDITIONS,
@@ -197,6 +198,13 @@ export const listResourceRequestsQuerySchema = paginationQuerySchema.extend({
 export const listTransfersQuerySchema = paginationQuerySchema.extend({
   status: z.enum(RESOURCE_TRANSFER_STATUSES).optional(),
 });
+
+export const listModerationFulfillmentsQuerySchema =
+  paginationQuerySchema.extend({
+    verificationStatus: z.enum(FULFILLMENT_VERIFICATION_STATUSES).optional(),
+    requirementId: objectIdSchema.optional(),
+    ngoProfileId: objectIdSchema.optional(),
+  });
 
 export type CreateRequirementDto = z.infer<typeof createRequirementSchema>;
 export type UpdateRequirementDto = z.infer<typeof updateRequirementSchema>;

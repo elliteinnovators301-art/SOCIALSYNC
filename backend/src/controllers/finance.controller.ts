@@ -115,6 +115,62 @@ export function createFinanceController(financeService: FinanceService) {
       }
     },
 
+    async listModerationExpenses(req: Request, res: Response, next: NextFunction): Promise<void> {
+      try {
+        const pagination = parsePagination(
+          req.query as Record<string, unknown>,
+          ["expenseDate", "amountMinor", "createdAt", "verificationStatus"],
+          "createdAt",
+          "desc"
+        );
+        const result = await financeService.listModerationExpenses(
+          req.user!,
+          pagination,
+          {
+            ngoProfileId:
+              typeof req.query.ngoProfileId === "string"
+                ? req.query.ngoProfileId
+                : undefined,
+            campaignId:
+              typeof req.query.campaignId === "string"
+                ? req.query.campaignId
+                : undefined,
+            verificationStatus:
+              typeof req.query.verificationStatus === "string"
+                ? (req.query.verificationStatus as ExpenseVerificationStatus)
+                : undefined,
+          }
+        );
+        res.status(HTTP_STATUS.OK).json({
+          success: true,
+          message: "Expense verification queue retrieved",
+          requestId: req.requestId,
+          data: result,
+        });
+      } catch (err) {
+        next(err);
+      }
+    },
+
+    async getModerationExpenseReceipt(req: Request, res: Response, next: NextFunction): Promise<void> {
+      try {
+        const receipt = await financeService.getModerationExpenseReceipt({
+          actor: req.user!,
+          expenseId: String(req.params.expenseId),
+          requestId: req.requestId,
+          ipAddress: req.ip,
+        });
+        res.status(HTTP_STATUS.OK).json({
+          success: true,
+          message: "Expense receipt retrieved (audited)",
+          requestId: req.requestId,
+          data: receipt,
+        });
+      } catch (err) {
+        next(err);
+      }
+    },
+
     async verifyExpense(req: Request, res: Response, next: NextFunction): Promise<void> {
       try {
         const expense = await financeService.verifyExpense({
@@ -248,6 +304,44 @@ export function createFinanceController(financeService: FinanceService) {
           message: "Impact report submitted for verification",
           requestId: req.requestId,
           data: { report },
+        });
+      } catch (err) {
+        next(err);
+      }
+    },
+
+    async listModerationImpactReports(req: Request, res: Response, next: NextFunction): Promise<void> {
+      try {
+        const pagination = parsePagination(
+          req.query as Record<string, unknown>,
+          ["createdAt", "publishedAt", "verificationStatus"],
+          "createdAt",
+          "desc"
+        );
+        const statusParam =
+          typeof req.query.verificationStatus === "string"
+            ? (req.query.verificationStatus as Exclude<ImpactReportStatus, "DRAFT">)
+            : undefined;
+        const result = await financeService.listModerationImpactReports(
+          req.user!,
+          pagination,
+          {
+            ngoProfileId:
+              typeof req.query.ngoProfileId === "string"
+                ? req.query.ngoProfileId
+                : undefined,
+            campaignId:
+              typeof req.query.campaignId === "string"
+                ? req.query.campaignId
+                : undefined,
+            verificationStatus: statusParam,
+          }
+        );
+        res.status(HTTP_STATUS.OK).json({
+          success: true,
+          message: "Impact report verification queue retrieved",
+          requestId: req.requestId,
+          data: result,
         });
       } catch (err) {
         next(err);

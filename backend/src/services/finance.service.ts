@@ -8,6 +8,7 @@ import { Campaign } from "../models/Campaign";
 import { CampaignExpense } from "../models/CampaignExpense";
 import { ConsentRecord } from "../models/ConsentRecord";
 import { ImpactReport } from "../models/ImpactReport";
+import { NGOProfile } from "../models/NGOProfile";
 import { Notification } from "../models/Notification";
 import type { AuthenticatedUser } from "../types/auth.types";
 import type { TenantScope } from "../types/authz.types";
@@ -20,6 +21,10 @@ import { isValidObjectIdString, withTenantFilter } from "../utils/tenantQuery";
 import { runInTransaction } from "../utils/transaction";
 import { recordAuditLog } from "./audit.service";
 import { evaluateSeparationOfDuties } from "./authorization.service";
+import {
+  defaultNotificationService,
+  type NotificationService,
+} from "./notification.service";
 import type {
   CreateBeneficiaryConsentDto,
   CreateConsentDto,
@@ -41,12 +46,15 @@ function parseId(value: string, label: string): Types.ObjectId {
 export interface FinanceServiceDeps {
   startSession?: () => Promise<ClientSession>;
   now?: () => Date;
+  notificationService?: Pick<NotificationService, "emitNotificationSafe">;
 }
 
 export function createFinanceService(deps: FinanceServiceDeps = {}) {
   const startSession =
     deps.startSession ?? (() => mongoose.connection.startSession());
   const nowFn = deps.now ?? (() => new Date());
+  const notificationService =
+    deps.notificationService ?? defaultNotificationService;
 
   return {
     // --- CampaignExpense ---
@@ -271,6 +279,152 @@ export function createFinanceService(deps: FinanceServiceDeps = {}) {
       return tx.value;
     },
 
+    /**
+     * Platform moderation queue for campaign expenses.
+     * Excludes voided expenses, excludes records submitted by the requesting
+     * moderator (SoD), and strictly omits `receiptUrl` from list DTOs.
+     */
+    async listModerationExpenses(
+      actor: AuthenticatedUser,
+      pagination: ParsedPagination,
+      filters: {
+        ngoProfileId?: string;
+        campaignId?: string;
+        verificationStatus?: ExpenseVerificationStatus;
+      } = {}
+    ) {
+      const actorObjId = parseId(actor.id, "actor userId");
+      const query: Record<string, unknown> = {
+        status: "ACTIVE",
+        submittedBy: { $ne: actorObjId },
+      };
+      if (filters.verificationStatus) {
+        query.verificationStatus = filters.verificationStatus;
+      }
+      if (filters.ngoProfileId && isValidObjectIdString(filters.ngoProfileId)) {
+        query.ngoProfileId = new Types.ObjectId(filters.ngoProfileId);
+      }
+      if (filters.campaignId && isValidObjectIdString(filters.campaignId)) {
+        query.campaignId = new Types.ObjectId(filters.campaignId);
+      }
+
+      const [rows, total] = await Promise.all([
+        CampaignExpense.find(query)
+          .select("-receiptUrl -submittedBy")
+          .sort(pagination.sort)
+          .skip(pagination.skip)
+          .limit(pagination.limit)
+          .lean(),
+        CampaignExpense.countDocuments(query),
+      ]);
+
+      const campIds = Array.from(new Set(rows.map((r) => r.campaignId.toString())));
+      const ngoIds = Array.from(new Set(rows.map((r) => r.ngoProfileId.toString())));
+      const [campaigns, ngos] = await Promise.all([
+        campIds.length > 0
+          ? Campaign.find({ _id: { $in: campIds }, isDeleted: false })
+              .select("title status")
+              .lean()
+          : [],
+        ngoIds.length > 0
+          ? NGOProfile.find({ _id: { $in: ngoIds }, isDeleted: false })
+              .select("organizationName verificationStatus")
+              .lean()
+          : [],
+      ]);
+      const campMap = new Map(campaigns.map((c) => [c._id.toString(), c]));
+      const ngoMap = new Map(ngos.map((n) => [n._id.toString(), n]));
+
+      const items = rows.map((row) => {
+        const camp = campMap.get(row.campaignId.toString());
+        const ngo = ngoMap.get(row.ngoProfileId.toString());
+        return {
+          id: row._id.toString(),
+          campaignId: row.campaignId.toString(),
+          ngoProfileId: row.ngoProfileId.toString(),
+          category: row.category,
+          amountMinor: row.amountMinor,
+          currency: row.currency,
+          description: row.description,
+          ...(row.vendorName ? { vendorName: row.vendorName } : {}),
+          expenseDate: row.expenseDate,
+          verificationStatus: row.verificationStatus,
+          ...(row.verifiedBy ? { verifiedBy: row.verifiedBy.toString() } : {}),
+          status: row.status,
+          ...(row.createdAt ? { createdAt: row.createdAt } : {}),
+          ...(camp
+            ? {
+                campaign: {
+                  id: camp._id.toString(),
+                  title: camp.title,
+                  status: camp.status,
+                },
+              }
+            : {}),
+          ...(ngo
+            ? {
+                ngo: {
+                  id: ngo._id.toString(),
+                  organizationName: ngo.organizationName,
+                  verificationStatus: ngo.verificationStatus,
+                },
+              }
+            : {}),
+        };
+      });
+
+      return buildPaginatedResult(items, total, pagination.page, pagination.limit);
+    },
+
+    /**
+     * Platform-scoped audited receipt access for moderators and platform admins.
+     * Enforces Separation of Duties so actors cannot inspect receipts for
+     * expenses they submitted themselves.
+     */
+    async getModerationExpenseReceipt(input: {
+      actor: AuthenticatedUser;
+      expenseId: string;
+      requestId?: string;
+      ipAddress?: string;
+    }) {
+      const id = parseId(input.expenseId, "expenseId");
+      const doc = await CampaignExpense.findById(id)
+        .select("_id ngoProfileId submittedBy +receiptUrl")
+        .lean();
+      if (!doc) {
+        throw ApiError.notFound("Campaign expense not found");
+      }
+
+      const sod = evaluateSeparationOfDuties({
+        actorUserId: input.actor.id,
+        resourceOwnerOrSubmitterId: doc.submittedBy.toString(),
+        action: "VERIFY_EXPENSE",
+      });
+      if (!sod.allowed) {
+        throw new ApiError(
+          HTTP_STATUS.FORBIDDEN,
+          "You cannot access the receipt for an expense you submitted",
+          ERROR_CODES.SOD_VIOLATION
+        );
+      }
+
+      await recordAuditLog({
+        actor: input.actor,
+        ngoProfileId: doc.ngoProfileId,
+        action: "EXPENSE_RECEIPT_ACCESSED",
+        entityType: "CampaignExpense",
+        entityId: id,
+        metadata: { accessScope: "PLATFORM_MODERATION" },
+        requestId: input.requestId,
+        ipAddress: input.ipAddress,
+      });
+
+      return {
+        expenseId: doc._id.toString(),
+        receiptUrl: doc.receiptUrl ?? null,
+      };
+    },
+
     async verifyExpense(input: {
       actor: AuthenticatedUser;
       expenseId: string;
@@ -335,6 +489,16 @@ export function createFinanceService(deps: FinanceServiceDeps = {}) {
         entityId: id,
         requestId: input.requestId,
         ipAddress: input.ipAddress,
+      });
+
+      const decisionLabel = input.dto.decision.toLowerCase();
+      await notificationService.emitNotificationSafe({
+        recipientUserId: existing.submittedBy.toString(),
+        type: "MODERATION",
+        title: `Expense ${decisionLabel}`,
+        message: `Your submitted campaign expense was marked ${input.dto.decision} by moderation.`,
+        relatedEntityType: "CampaignExpense",
+        relatedEntityId: updated._id.toString(),
       });
 
       return updated;
@@ -521,6 +685,106 @@ export function createFinanceService(deps: FinanceServiceDeps = {}) {
       return updated;
     },
 
+    /**
+     * Platform moderation queue for submitted impact reports.
+     * Excludes private NGO `DRAFT` reports and records created by the
+     * requesting moderator (SoD).
+     */
+    async listModerationImpactReports(
+      actor: AuthenticatedUser,
+      pagination: ParsedPagination,
+      filters: {
+        ngoProfileId?: string;
+        campaignId?: string;
+        verificationStatus?: Exclude<ImpactReportStatus, "DRAFT">;
+      } = {}
+    ) {
+      const actorObjId = parseId(actor.id, "actor userId");
+      const query: Record<string, unknown> = {
+        createdBy: { $ne: actorObjId },
+        verificationStatus: filters.verificationStatus ?? { $ne: "DRAFT" },
+      };
+      if (filters.ngoProfileId && isValidObjectIdString(filters.ngoProfileId)) {
+        query.ngoProfileId = new Types.ObjectId(filters.ngoProfileId);
+      }
+      if (filters.campaignId && isValidObjectIdString(filters.campaignId)) {
+        query.campaignId = new Types.ObjectId(filters.campaignId);
+      }
+
+      const [rows, total] = await Promise.all([
+        ImpactReport.find(query)
+          .select(
+            "campaignId ngoProfileId title beneficiariesReached resourcesDistributed outcomesAchieved supportingEvidenceUrls reportingPeriodStart reportingPeriodEnd currency fundsReceivedMinor fundsSpentMinor verificationStatus verifiedBy publishedAt createdAt"
+          )
+          .sort(pagination.sort)
+          .skip(pagination.skip)
+          .limit(pagination.limit)
+          .lean(),
+        ImpactReport.countDocuments(query),
+      ]);
+
+      const campIds = Array.from(new Set(rows.map((r) => r.campaignId.toString())));
+      const ngoIds = Array.from(new Set(rows.map((r) => r.ngoProfileId.toString())));
+      const [campaigns, ngos] = await Promise.all([
+        campIds.length > 0
+          ? Campaign.find({ _id: { $in: campIds }, isDeleted: false })
+              .select("title status")
+              .lean()
+          : [],
+        ngoIds.length > 0
+          ? NGOProfile.find({ _id: { $in: ngoIds }, isDeleted: false })
+              .select("organizationName verificationStatus")
+              .lean()
+          : [],
+      ]);
+      const campMap = new Map(campaigns.map((c) => [c._id.toString(), c]));
+      const ngoMap = new Map(ngos.map((n) => [n._id.toString(), n]));
+
+      const items = rows.map((row) => {
+        const camp = campMap.get(row.campaignId.toString());
+        const ngo = ngoMap.get(row.ngoProfileId.toString());
+        return {
+          id: row._id.toString(),
+          campaignId: row.campaignId.toString(),
+          ngoProfileId: row.ngoProfileId.toString(),
+          title: row.title,
+          beneficiariesReached: row.beneficiariesReached,
+          resourcesDistributed: row.resourcesDistributed ?? [],
+          outcomesAchieved: row.outcomesAchieved,
+          supportingEvidenceUrls: row.supportingEvidenceUrls ?? [],
+          reportingPeriodStart: row.reportingPeriodStart,
+          reportingPeriodEnd: row.reportingPeriodEnd,
+          currency: row.currency,
+          fundsReceivedMinor: row.fundsReceivedMinor,
+          fundsSpentMinor: row.fundsSpentMinor,
+          verificationStatus: row.verificationStatus,
+          ...(row.verifiedBy ? { verifiedBy: row.verifiedBy.toString() } : {}),
+          ...(row.publishedAt ? { publishedAt: row.publishedAt } : {}),
+          ...(row.createdAt ? { createdAt: row.createdAt } : {}),
+          ...(camp
+            ? {
+                campaign: {
+                  id: camp._id.toString(),
+                  title: camp.title,
+                  status: camp.status,
+                },
+              }
+            : {}),
+          ...(ngo
+            ? {
+                ngo: {
+                  id: ngo._id.toString(),
+                  organizationName: ngo.organizationName,
+                  verificationStatus: ngo.verificationStatus,
+                },
+              }
+            : {}),
+        };
+      });
+
+      return buildPaginatedResult(items, total, pagination.page, pagination.limit);
+    },
+
     async verifyImpactReport(input: {
       actor: AuthenticatedUser;
       reportId: string;
@@ -579,6 +843,17 @@ export function createFinanceService(deps: FinanceServiceDeps = {}) {
         entityId: id,
         requestId: input.requestId,
         ipAddress: input.ipAddress,
+      });
+
+      const safeTitle = updated.title.slice(0, 120);
+      const decisionLabel = input.dto.decision.toLowerCase();
+      await notificationService.emitNotificationSafe({
+        recipientUserId: existing.createdBy.toString(),
+        type: "MODERATION",
+        title: `Impact report ${decisionLabel}`,
+        message: `Your impact report "${safeTitle}" was marked ${input.dto.decision} by moderation.`,
+        relatedEntityType: "ImpactReport",
+        relatedEntityId: updated._id.toString(),
       });
 
       return updated;

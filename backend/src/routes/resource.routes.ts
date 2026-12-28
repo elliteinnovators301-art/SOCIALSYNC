@@ -20,6 +20,7 @@ import {
   decideResourceRequestSchema,
   fulfillmentIdParamSchema,
   listListingsQuerySchema,
+  listModerationFulfillmentsQuerySchema,
   listRequirementsQuerySchema,
   listResourceRequestsQuerySchema,
   listTransfersQuerySchema,
@@ -220,6 +221,14 @@ export function createResourceRouter(
       body: createFulfillmentSchema,
     }),
     controller.createFulfillment
+  );
+  router.get(
+    "/moderation/fulfillments",
+    options.authenticate,
+    requireSystemRole("PLATFORM_ADMIN", "MODERATOR"),
+    requirePermission(PERMISSIONS.FULFILLMENT_VERIFY, "PLATFORM"),
+    validateRequest({ query: listModerationFulfillmentsQuerySchema }),
+    controller.listModerationFulfillments
   );
   router.post(
     "/moderation/fulfillments/:fulfillmentId/verify",

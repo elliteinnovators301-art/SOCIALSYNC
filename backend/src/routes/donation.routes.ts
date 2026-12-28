@@ -9,12 +9,12 @@ import {
   createDonationService,
   type DonationService,
 } from "../services/donation.service";
-import { paginationQuerySchema } from "../utils/pagination";
 import { campaignIdParamSchema } from "../validators/campaign.validators";
 import {
   createContributionSchema,
   createSandboxDonationSchema,
   donationIdParamSchema,
+  listMyDonationsQuerySchema,
   listTenantContributionsQuerySchema,
   listTenantDonationsQuerySchema,
   ngoDonationParamsSchema,
@@ -49,12 +49,29 @@ export function createDonationRouter(
     controller.createSandboxDonation
   );
 
+  // Registered strictly BEFORE /donations/:donationId to prevent route-matching conflicts.
+  router.get(
+    "/donations/me/summary",
+    options.authenticate,
+    requirePermission(PERMISSIONS.DONATION_READ_SELF, "SELF"),
+    controller.getMyDonationSummary
+  );
+
   router.get(
     "/donations/me",
     options.authenticate,
     requirePermission(PERMISSIONS.DONATION_READ_SELF, "SELF"),
-    validateRequest({ query: paginationQuerySchema }),
+    validateRequest({ query: listMyDonationsQuerySchema }),
     controller.listMyDonations
+  );
+
+  // Registered strictly AFTER /donations/me to prevent route-matching conflicts.
+  router.get(
+    "/donations/:donationId",
+    options.authenticate,
+    requirePermission(PERMISSIONS.DONATION_READ_SELF, "SELF"),
+    validateRequest({ params: donationIdParamSchema }),
+    controller.getMyDonation
   );
 
   // Tenant-scoped donation reads (anonymous donor identities masked)

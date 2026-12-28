@@ -29,6 +29,10 @@ import { normalizeUnit } from "../utils/requirementMath";
 import { isValidObjectIdString, withTenantFilter } from "../utils/tenantQuery";
 import { runInTransaction } from "../utils/transaction";
 import { recordAuditLog } from "./audit.service";
+import {
+  defaultNotificationService,
+  type NotificationService,
+} from "./notification.service";
 import type {
   CreateContributionDto,
   CreateSandboxDonationDto,
@@ -163,12 +167,44 @@ function buildSandboxRef(): string {
 export interface DonationServiceDeps {
   startSession?: () => Promise<ClientSession>;
   now?: () => Date;
+  notificationService?: Pick<NotificationService, "emitNotificationSafe">;
+}
+
+export interface DonationEnrichment {
+  campaign?: {
+    id: string;
+    title: string;
+    slug: string;
+    category: string;
+    status: string;
+  };
+  ngo?: {
+    id: string;
+    organizationName: string;
+    verificationStatus: string;
+    location?: { city: string; state: string; country: string };
+  };
+}
+
+export interface DonorDonationSummary {
+  totalDonations: number;
+  succeededCount: number;
+  pendingCount: number;
+  failedCount: number;
+  reversedCount: number;
+  succeededTotalsByCurrency: Array<{
+    currency: string;
+    totalAmountMinor: number;
+    count: number;
+  }>;
 }
 
 export function createDonationService(deps: DonationServiceDeps = {}) {
   const startSession =
     deps.startSession ?? (() => mongoose.connection.startSession());
   const nowFn = deps.now ?? (() => new Date());
+  const notificationService =
+    deps.notificationService ?? defaultNotificationService;
 
   return {
     /**
@@ -350,9 +386,26 @@ export function createDonationService(deps: DonationServiceDeps = {}) {
           };
         });
 
+        // Post-commit non-blocking notification (never runs on idempotent replay or inside tx).
+        const createdDoc = tx.value;
+        await notificationService.emitNotificationSafe({
+          recipientUserId: input.actor.id,
+          type: "DONATION",
+          title:
+            createdDoc.status === "SUCCEEDED"
+              ? "Sandbox donation succeeded"
+              : "Sandbox donation failed",
+          message:
+            createdDoc.status === "SUCCEEDED"
+              ? `Your simulated sandbox donation (${createdDoc.sandboxTransactionRef}) was recorded successfully.`
+              : `Your simulated sandbox donation (${createdDoc.sandboxTransactionRef}) failed. Campaign totals were not modified.`,
+          relatedEntityType: "Donation",
+          relatedEntityId: createdDoc._id.toString(),
+        });
+
         return {
           donation: toSafeDonationDto(
-            tx.value,
+            createdDoc,
             viewerContext,
             input.actor.fullName
           ),
@@ -392,14 +445,32 @@ export function createDonationService(deps: DonationServiceDeps = {}) {
 
     async listMyDonations(
       actor: AuthenticatedUser,
-      pagination: ParsedPagination
-    ): Promise<PaginatedResult<SafeDonationDto>> {
+      pagination: ParsedPagination,
+      filters: {
+        status?: DonationStatus;
+        campaignId?: string;
+        fromDate?: Date;
+        toDate?: Date;
+      } = {}
+    ): Promise<PaginatedResult<SafeDonationDto & DonationEnrichment>> {
       const donorObjId = parseId(actor.id, "actor userId");
-      const query = { donorUserId: donorObjId };
+      const query: Record<string, unknown> = { donorUserId: donorObjId };
+      if (filters.status) query.status = filters.status;
+      if (filters.campaignId && isValidObjectIdString(filters.campaignId)) {
+        query.campaignId = new Types.ObjectId(filters.campaignId);
+      }
+      if (filters.fromDate || filters.toDate) {
+        const range: Record<string, Date> = {};
+        if (filters.fromDate) range.$gte = filters.fromDate;
+        if (filters.toDate) range.$lte = filters.toDate;
+        query.donationDate = range;
+      }
+
       const viewerContext: AuthorizationContext = { actor };
 
       const [rows, total] = await Promise.all([
         Donation.find(query)
+          .select("-idempotencyKey")
           .sort(pagination.sort)
           .skip(pagination.skip)
           .limit(pagination.limit)
@@ -407,18 +478,204 @@ export function createDonationService(deps: DonationServiceDeps = {}) {
         Donation.countDocuments(query),
       ]);
 
+      const campIds = Array.from(new Set(rows.map((r) => r.campaignId.toString())));
+      const ngoIds = Array.from(new Set(rows.map((r) => r.ngoProfileId.toString())));
+
+      const [campaigns, ngos] = await Promise.all([
+        campIds.length > 0
+          ? Campaign.find({ _id: { $in: campIds }, isDeleted: false })
+              .select("title slug category status")
+              .lean()
+          : [],
+        ngoIds.length > 0
+          ? NGOProfile.find({ _id: { $in: ngoIds }, isDeleted: false })
+              .select("organizationName verificationStatus")
+              .lean()
+          : [],
+      ]);
+
+      const campMap = new Map(campaigns.map((c) => [c._id.toString(), c]));
+      const ngoMap = new Map(ngos.map((n) => [n._id.toString(), n]));
+
       return buildPaginatedResult(
-        rows.map((r) =>
-          toSafeDonationDto(
-            r as unknown as IDonation & { _id: Types.ObjectId },
-            viewerContext,
-            actor.fullName
-          )
-        ),
+        rows.map((r) => {
+          const camp = campMap.get(r.campaignId.toString());
+          const ngo = ngoMap.get(r.ngoProfileId.toString());
+          return {
+            ...toSafeDonationDto(
+              r as unknown as IDonation & { _id: Types.ObjectId },
+              viewerContext,
+              actor.fullName
+            ),
+            ...(camp
+              ? {
+                  campaign: {
+                    id: camp._id.toString(),
+                    title: camp.title,
+                    slug: camp.slug,
+                    category: camp.category,
+                    status: camp.status,
+                  },
+                }
+              : {}),
+            ...(ngo
+              ? {
+                  ngo: {
+                    id: ngo._id.toString(),
+                    organizationName: ngo.organizationName,
+                    verificationStatus: ngo.verificationStatus,
+                  },
+                }
+              : {}),
+          };
+        }),
         total,
         pagination.page,
         pagination.limit
       );
+    },
+
+    /**
+     * Authoritative lifetime donor-scoped summary computed across ALL matching
+     * donations in MongoDB (never derived from a single paginated slice).
+     */
+    async getMyDonationSummary(
+      actor: AuthenticatedUser
+    ): Promise<DonorDonationSummary> {
+      const donorObjId = parseId(actor.id, "actor userId");
+
+      const [statusBuckets, currencyBuckets] = await Promise.all([
+        Donation.aggregate<{ _id: DonationStatus; count: number }>([
+          { $match: { donorUserId: donorObjId } },
+          { $group: { _id: "$status", count: { $sum: 1 } } },
+        ]),
+        Donation.aggregate<{
+          _id: string;
+          totalAmountMinor: number;
+          count: number;
+        }>([
+          { $match: { donorUserId: donorObjId, status: "SUCCEEDED" } },
+          {
+            $group: {
+              _id: "$currency",
+              totalAmountMinor: { $sum: "$amountMinor" },
+              count: { $sum: 1 },
+            },
+          },
+          { $sort: { _id: 1 } },
+        ]),
+      ]);
+
+      const counts: Record<DonationStatus, number> = {
+        PENDING: 0,
+        SUCCEEDED: 0,
+        FAILED: 0,
+        REVERSED: 0,
+      };
+      let totalDonations = 0;
+      for (const bucket of statusBuckets) {
+        if (bucket._id in counts) {
+          counts[bucket._id] = bucket.count;
+          totalDonations += bucket.count;
+        }
+      }
+
+      return {
+        totalDonations,
+        succeededCount: counts.SUCCEEDED,
+        pendingCount: counts.PENDING,
+        failedCount: counts.FAILED,
+        reversedCount: counts.REVERSED,
+        succeededTotalsByCurrency: currencyBuckets.map((b) => ({
+          currency: b._id,
+          totalAmountMinor: b.totalAmountMinor,
+          count: b.count,
+        })),
+      };
+    },
+
+    /**
+     * Strictly donor SELF-scoped single donation detail & receipt lookup.
+     * Returns 404 for both missing donations and donations owned by another user
+     * to prevent cross-donor enumeration.
+     */
+    async getMyDonationById(
+      actor: AuthenticatedUser,
+      donationId: string
+    ): Promise<
+      SafeDonationDto & {
+        campaign?: {
+          id: string;
+          title: string;
+          slug: string;
+          category: string;
+          status: string;
+        };
+        ngo?: {
+          id: string;
+          organizationName: string;
+          verificationStatus: string;
+          location: { city: string; state: string; country: string };
+        };
+      }
+    > {
+      const donorObjId = parseId(actor.id, "actor userId");
+      const id = parseId(donationId, "donationId");
+
+      const doc = await Donation.findOne({
+        _id: id,
+        donorUserId: donorObjId,
+      })
+        .select("-idempotencyKey")
+        .lean();
+
+      if (!doc) {
+        throw ApiError.notFound("Donation not found");
+      }
+
+      const [campaign, ngo] = await Promise.all([
+        Campaign.findOne({ _id: doc.campaignId, isDeleted: false })
+          .select("title slug category status")
+          .lean(),
+        NGOProfile.findOne({ _id: doc.ngoProfileId, isDeleted: false })
+          .select(
+            "organizationName verificationStatus address.city address.state address.country"
+          )
+          .lean(),
+      ]);
+
+      return {
+        ...toSafeDonationDto(
+          doc as unknown as IDonation & { _id: Types.ObjectId },
+          { actor },
+          actor.fullName
+        ),
+        ...(campaign
+          ? {
+              campaign: {
+                id: campaign._id.toString(),
+                title: campaign.title,
+                slug: campaign.slug,
+                category: campaign.category,
+                status: campaign.status,
+              },
+            }
+          : {}),
+        ...(ngo
+          ? {
+              ngo: {
+                id: ngo._id.toString(),
+                organizationName: ngo.organizationName,
+                verificationStatus: ngo.verificationStatus,
+                location: {
+                  city: ngo.address.city,
+                  state: ngo.address.state,
+                  country: ngo.address.country,
+                },
+              },
+            }
+          : {}),
+      };
     },
 
     async listTenantDonations(
@@ -557,6 +814,16 @@ export function createDonationService(deps: DonationServiceDeps = {}) {
         });
 
         return reversed as unknown as IDonation & { _id: Types.ObjectId };
+      });
+
+      // Post-commit non-blocking notification to donor on reversal.
+      await notificationService.emitNotificationSafe({
+        recipientUserId: tx.value.donorUserId.toString(),
+        type: "DONATION",
+        title: "Sandbox donation reversed",
+        message: `Your simulated sandbox donation (${tx.value.sandboxTransactionRef}) has been reversed by moderation.`,
+        relatedEntityType: "Donation",
+        relatedEntityId: tx.value._id.toString(),
       });
 
       return toSafeDonationDto(tx.value, { actor: input.actor });

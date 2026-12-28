@@ -1,5 +1,6 @@
 import type { NextFunction, Request, Response } from "express";
 import type {
+  FulfillmentVerificationStatus,
   RequirementStatus,
   ResourceCategory,
   ResourceListingStatus,
@@ -419,6 +420,43 @@ export function createResourceController(resourceService: ResourceService) {
           message: "Fulfillment record submitted for verification",
           requestId: req.requestId,
           data: { fulfillment },
+        });
+      } catch (err) {
+        next(err);
+      }
+    },
+
+    async listModerationFulfillments(req: Request, res: Response, next: NextFunction): Promise<void> {
+      try {
+        const pagination = parsePagination(
+          req.query as Record<string, unknown>,
+          ["fulfillmentDate", "createdAt", "verificationStatus"],
+          "createdAt",
+          "desc"
+        );
+        const result = await resourceService.listModerationFulfillments(
+          req.user!,
+          pagination,
+          {
+            verificationStatus:
+              typeof req.query.verificationStatus === "string"
+                ? (req.query.verificationStatus as FulfillmentVerificationStatus)
+                : undefined,
+            requirementId:
+              typeof req.query.requirementId === "string"
+                ? req.query.requirementId
+                : undefined,
+            ngoProfileId:
+              typeof req.query.ngoProfileId === "string"
+                ? req.query.ngoProfileId
+                : undefined,
+          }
+        );
+        res.status(HTTP_STATUS.OK).json({
+          success: true,
+          message: "Fulfillment verification queue retrieved",
+          requestId: req.requestId,
+          data: result,
         });
       } catch (err) {
         next(err);

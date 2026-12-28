@@ -1,6 +1,8 @@
 import mongoose, { Types, type ClientSession } from "mongoose";
 import type { AccountStatus, UserRole, VerificationStatus } from "../constants/enums";
 import { ERROR_CODES, HTTP_STATUS } from "../constants/httpStatus";
+import { logger } from "../lib/logger";
+import { NGOMembership } from "../models/NGOMembership";
 import { NGOProfile, type INGOProfile } from "../models/NGOProfile";
 import { User, type IUser } from "../models/User";
 import type { AuthenticatedUser } from "../types/auth.types";
@@ -22,6 +24,10 @@ import {
 import { lockNgoAnchor } from "./internal/ngoAnchor";
 import { bootstrapInitialOwnerMembership } from "./internal/ngoOwnerBootstrap";
 import type { SafeMembershipDto } from "./membership.service";
+import {
+  defaultNotificationService,
+  type NotificationService,
+} from "./notification.service";
 import type {
   CreateNgoDto,
   DecideNgoVerificationDto,
@@ -162,12 +168,15 @@ function parseId(id: string, label: string): Types.ObjectId {
 export interface NgoServiceDeps {
   startSession?: () => Promise<ClientSession>;
   now?: () => Date;
+  notificationService?: Pick<NotificationService, "emitBulkNotificationsSafe">;
 }
 
 export function createNgoService(deps: NgoServiceDeps = {}) {
   const startSession =
     deps.startSession ?? (() => mongoose.connection.startSession());
   const nowFn = deps.now ?? (() => new Date());
+  const notificationService =
+    deps.notificationService ?? defaultNotificationService;
 
   return {
     /**
@@ -545,7 +554,7 @@ export function createNgoService(deps: NgoServiceDeps = {}) {
         );
       }
 
-      const updated = await NGOProfile.findOneAndUpdate(
+      const before = await NGOProfile.findOneAndUpdate(
         { _id: ngoObjId, isDeleted: false },
         {
           $set: {
@@ -555,14 +564,22 @@ export function createNgoService(deps: NgoServiceDeps = {}) {
             verificationNotes: input.dto.notes,
           },
         },
-        { returnDocument: "after", runValidators: true }
+        { returnDocument: "before", runValidators: true }
       )
         .select("+verificationDocuments")
         .lean();
 
-      if (!updated) {
+      if (!before) {
         throw ApiError.notFound("NGO profile not found");
       }
+
+      const updatedDoc = {
+        ...before,
+        verificationStatus: input.dto.decision,
+        verifiedBy: actorObjId,
+        verifiedAt: now,
+        verificationNotes: input.dto.notes,
+      };
 
       await recordAuditLog({
         actor: input.actor,
@@ -571,15 +588,56 @@ export function createNgoService(deps: NgoServiceDeps = {}) {
         entityType: "NGOProfile",
         entityId: ngoObjId,
         metadata: {
-          previousStatus: existing.verificationStatus,
+          previousStatus: before.verificationStatus,
           newStatus: input.dto.decision,
         },
         requestId: input.requestId,
         ipAddress: input.ipAddress,
       });
 
+      // Notify authoritative active NGO_OWNER(s) only when the atomic pre-update
+      // verification status changed, preventing duplicate notifications under
+      // concurrent or repeated identical moderation requests.
+      if (before.verificationStatus !== input.dto.decision) {
+        try {
+          const owners = await NGOMembership.find({
+            ngoProfileId: ngoObjId,
+            role: "NGO_OWNER",
+            status: "ACTIVE",
+          })
+            .select("userId")
+            .lean();
+
+          if (owners.length > 0) {
+            const safeOrgName = (
+              updatedDoc.organizationName || "Your NGO"
+            ).slice(0, 120);
+            const decisionLabel = input.dto.decision.toLowerCase();
+            await notificationService.emitBulkNotificationsSafe(
+              owners.map((owner) => ({
+                recipientUserId: owner.userId.toString(),
+                type: "MODERATION",
+                title: `NGO verification ${decisionLabel}`,
+                message: `Verification status for "${safeOrgName}" was updated to ${input.dto.decision} by moderation.`,
+                relatedEntityType: "NGOProfile",
+                relatedEntityId: updatedDoc._id.toString(),
+              }))
+            );
+          }
+        } catch (err) {
+          logger.warn(
+            {
+              ngoProfileId: ngoObjId.toHexString(),
+              errName:
+                err instanceof Error ? err.name : "NotificationLookupError",
+            },
+            "Post-commit NGO verification notification lookup failed"
+          );
+        }
+      }
+
       return toVerificationDetailsDto(
-        updated as unknown as INGOProfile & { _id: Types.ObjectId }
+        updatedDoc as unknown as INGOProfile & { _id: Types.ObjectId }
       );
     },
 
