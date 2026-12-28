@@ -44,7 +44,7 @@ function AccountSessionContent() {
     publicApi
       .listMyMemberships()
       .then((res) => {
-        if (active) setMemberships(res.data.memberships ?? []);
+        if (active) setMemberships(res.data?.memberships ?? []);
       })
       .catch((err) => {
         if (active) setMembershipsError(mapErrorToUserMessage(err));

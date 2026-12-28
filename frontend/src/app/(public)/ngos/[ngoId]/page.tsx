@@ -69,6 +69,15 @@ export default function PublicNgoProfilePage() {
         ]);
 
         if (!active) return;
+        if (
+          !ngosRes.data ||
+          !campsRes.data ||
+          !oppsRes.data ||
+          !reqsRes.data
+        ) {
+          setError("Received an unexpected empty response from the server.");
+          return;
+        }
         const matched =
           ngosRes.data.items.find((item) => item.id === ngoId) ?? null;
         if (!matched) {

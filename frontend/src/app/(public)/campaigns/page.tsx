@@ -44,7 +44,7 @@ export default function CampaignsPage() {
     publicApi
       .listNgos({ limit: 100 })
       .then((res) => {
-        if (active) setNgos(res.data.items);
+        if (active && res.data) setNgos(res.data.items);
       })
       .catch(() => {
         // Non-blocking: NGO filter stays empty if unavailable.
@@ -75,6 +75,14 @@ export default function CampaignsPage() {
         sortBy,
         sortOrder,
       });
+
+      if (!res.data) {
+        setCampaigns([]);
+        setTotalPages(1);
+        setTotalCount(0);
+        setError("Received an unexpected empty response from the server.");
+        return;
+      }
 
       let items = res.data.items;
       // Backend public endpoint returns APPROVED/ACTIVE/COMPLETED without a status param;

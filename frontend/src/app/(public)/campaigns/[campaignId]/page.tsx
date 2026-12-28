@@ -60,6 +60,10 @@ export default function CampaignDetailPage() {
       try {
         const res = await publicApi.getCampaign(campaignId);
         if (!active) return;
+        if (!res.data?.campaign) {
+          setError("This campaign could not be found or is not publicly visible.");
+          return;
+        }
         const loadedCampaign = res.data.campaign;
         setCampaign(loadedCampaign);
         setUpdates(res.data.updates ?? []);
@@ -71,17 +75,17 @@ export default function CampaignDetailPage() {
         ]);
 
         if (!active) return;
-        if (impactRes.status === "fulfilled") {
+        if (impactRes.status === "fulfilled" && impactRes.value.data) {
           setImpactReports(impactRes.value.data.items);
         }
-        if (relatedRes.status === "fulfilled") {
+        if (relatedRes.status === "fulfilled" && relatedRes.value.data) {
           setRelated(
             relatedRes.value.data.items
               .filter((c) => c.id !== loadedCampaign.id)
               .slice(0, 3)
           );
         }
-        if (ngosRes.status === "fulfilled") {
+        if (ngosRes.status === "fulfilled" && ngosRes.value.data) {
           setNgo(
             ngosRes.value.data.items.find(
               (n) => n.id === loadedCampaign.ngoProfileId

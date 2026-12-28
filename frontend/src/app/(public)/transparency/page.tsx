@@ -58,6 +58,15 @@ export default function TransparencyPage() {
         ]);
 
         if (!active) return;
+        if (
+          !ngosRes.data ||
+          !campsRes.data ||
+          !reqsRes.data ||
+          !resListingsRes.data
+        ) {
+          setError("Received an unexpected empty response from the server.");
+          return;
+        }
         const campItems = campsRes.data.items;
         setNgos(ngosRes.data.items);
         setCampaigns(campItems);
@@ -73,7 +82,7 @@ export default function TransparencyPage() {
         if (!active) return;
         const collected: PublicImpactReportDto[] = [];
         for (const r of reportResults) {
-          if (r.status === "fulfilled") {
+          if (r.status === "fulfilled" && r.value.data) {
             collected.push(...r.value.data.items);
           }
         }
