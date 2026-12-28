@@ -1,0 +1,27 @@
+sequenceDiagram
+    actor D as Donor
+    participant UI as Next.js DonationForm
+    participant API as Express Donation Service
+    participant DB as MongoDB Transaction
+
+    D->>UI: Enter amount, anonymous toggle, outcome (success/failure)
+    UI->>API: POST /api/v1/donations + Idempotency-Key + X-CSRF-Token
+    API->>DB: Check unique (donorId, idempotencyKey)
+    alt Duplicate request
+        DB-->>API: Existing Donation record
+        API-->>UI: 200 OK (idempotentReplay: true)
+    else New request
+        API->>DB: Verify campaign exists & status === 'active' & currency matches
+        alt simulateOutcome === 'success'
+            API->>DB: Insert Donation (succeeded, isSandbox: true)
+            API->>DB: Atomic $inc campaigns (totalRaisedMinor, donorCount)
+            API->>DB: Insert audit_logs (donation.succeeded)
+            DB-->>API: Commit transaction
+            API-->>UI: 201 Created (receipt + masked public view if anonymous)
+        else simulateOutcome === 'failure'
+            API->>DB: Insert Donation (failed, isSandbox: true)
+            API->>DB: Insert audit_logs (donation.failed)
+            DB-->>API: Commit transaction (campaign totals untouched)
+            API-->>UI: 201 Created (status: failed)
+        end
+    end

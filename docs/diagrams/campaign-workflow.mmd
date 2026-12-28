@@ -1,0 +1,14 @@
+stateDiagram-v2
+    [*] --> draft
+    draft --> pending_approval : Verified NGO submits
+    draft --> cancelled : NGO cancels
+    pending_approval --> approved : Moderator approves
+    pending_approval --> rejected : Moderator rejects (notes required)
+    rejected --> draft : NGO edits draft
+    rejected --> pending_approval : NGO resubmits
+    approved --> active : NGO activates
+    approved --> cancelled : NGO or Moderator cancels
+    active --> completed : NGO completes campaign
+    active --> cancelled : NGO or Moderator cancels
+    completed --> [*]
+    cancelled --> [*]

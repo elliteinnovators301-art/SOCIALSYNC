@@ -1,0 +1,14 @@
+flowchart TD
+    A["Volunteer browses open opportunities & shifts"] --> B["Clicks Register for Shift"]
+    B --> C["POST /api/v1/volunteers/shifts/:shiftId/register"]
+    C --> D{"Authenticated as volunteer?"}
+    D -- No --> E["401 UNAUTHENTICATED / 403 FORBIDDEN"]
+    D -- Yes --> F["Start MongoDB Transaction"]
+    F --> G{"Atomic Shift Update: confirmedCount < capacity?"}
+    G -- No --> H["Abort -> 409 CAPACITY_EXCEEDED"]
+    G -- Yes --> I["Insert VolunteerRegistration (status: registered)"]
+    I --> J{"Unique partial index check"}
+    J -- Duplicate 11000 --> K["Abort & rollback confirmedCount -> 409 DUPLICATE_KEY"]
+    J -- OK --> L["Commit + AuditLog + Notification -> 201 Created"]
+    L --> M["Shift completed: Owning NGO records attendance"]
+    M --> N["Upsert Attendance + update VolunteerProfile derived hours"]

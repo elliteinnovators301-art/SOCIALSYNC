@@ -1,0 +1,42 @@
+flowchart LR
+    subgraph FE ["Frontend Components (Next.js + React + TypeScript)"]
+        FE_Shell["Layout & Common UI (Navbar, Sidebar, DataTable, Modal)"]
+        FE_Auth["Auth & Profile Forms"]
+        FE_Campaign["Campaign Cards, Details & Editor"]
+        FE_Donation["Sandbox Donation Form & History"]
+        FE_Volunteer["Volunteer Profile, Opportunities & Shifts"]
+        FE_Reports["Expense Ledger, Updates & Impact Reports"]
+        FE_N2A["Need-to-Action, ShortageIndicator & Resource Cards"]
+        FE_Mod["Moderator Queues & Audit Viewer"]
+    end
+
+    subgraph BE ["Backend Modular Services (Express.js + TypeScript)"]
+        BE_Auth["Auth / User / RBAC Module (M1)"]
+        BE_Gov["Moderation / Consent / Audit / Notifications (M1)"]
+        BE_Campaign["Campaign & Lifecycle Module (M2)"]
+        BE_Report["Updates / Expenses / Impact Reporting Module (M2)"]
+        BE_Donation["Sandbox Donation & Idempotency Module (M3)"]
+        BE_Volunteer["Volunteer / Opportunity / Shift / Attendance (M4)"]
+        BE_N2A["Need-to-Action Intelligence Module (M5)"]
+    end
+
+    FE_Shell --> FE_Auth
+    FE_Auth --> BE_Auth
+    FE_Mod --> BE_Gov
+    FE_Campaign --> BE_Campaign
+    FE_Reports --> BE_Report
+    FE_Donation --> BE_Donation
+    FE_Volunteer --> BE_Volunteer
+    FE_N2A --> BE_N2A
+
+    BE_Campaign --> BE_Gov
+    BE_Report --> BE_Campaign
+    BE_Report --> BE_Gov
+    BE_Donation --> BE_Campaign
+    BE_Donation --> BE_Gov
+    BE_Volunteer --> BE_Campaign
+    BE_Volunteer --> BE_Gov
+    BE_N2A --> BE_Campaign
+    BE_N2A --> BE_Volunteer
+    BE_N2A --> BE_Donation
+    BE_N2A --> BE_Gov

@@ -1,0 +1,22 @@
+sequenceDiagram
+    actor U as User
+    participant FE as Next.js Frontend
+    participant API as Express Auth Module
+    participant DB as MongoDB (users, ngo_profiles, audit_logs)
+
+    U->>FE: Submit Login Form (email, password)
+    FE->>API: POST /api/v1/auth/login (credentials: include)
+    API->>DB: Find user by normalized email (+passwordHash)
+    DB-->>API: User document
+    API->>API: bcrypt.compare(password, passwordHash)
+    alt Invalid credentials
+        API->>DB: Write audit_logs (auth.login_failed)
+        API-->>FE: 401 INVALID_CREDENTIALS
+    else Suspended or deactivated
+        API-->>FE: 403 ACCOUNT_SUSPENDED
+    else Valid & active
+        API->>API: Generate JWT access (15m), opaque refresh (7d), CSRF token
+        API->>DB: Store SHA-256 hash in users.refreshSessions + audit_logs (auth.login)
+        API-->>FE: 200 OK + Set-Cookie (HttpOnly access, refresh + readable csrf)
+        FE->>FE: Redirect to role dashboard
+    end

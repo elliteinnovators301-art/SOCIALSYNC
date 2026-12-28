@@ -1,0 +1,38 @@
+erDiagram
+    USERS ||--o| NGO_PROFILES : "manages (1:1 ngo_admin)"
+    USERS ||--o| VOLUNTEER_PROFILES : "owns (1:1 volunteer)"
+    USERS ||--o{ DONATIONS : "makes (1:N donor)"
+    USERS ||--o{ VOLUNTEER_REGISTRATIONS : "registers (1:N)"
+    USERS ||--o{ CONTRIBUTIONS : "pledges (1:N)"
+    USERS ||--o{ NOTIFICATIONS : "receives (1:N)"
+    USERS ||--o{ CONSENT_RECORDS : "subject of (1:N)"
+    USERS ||--o{ AUDIT_LOGS : "triggers (1:N)"
+
+    NGO_PROFILES ||--o{ CAMPAIGNS : "creates (1:N)"
+    NGO_PROFILES ||--o{ VOLUNTEER_OPPORTUNITIES : "posts (1:N)"
+    NGO_PROFILES ||--o{ NGO_REQUIREMENTS : "publishes (1:N)"
+    NGO_PROFILES ||--o{ RESOURCE_LISTINGS : "offers surplus (1:N)"
+    NGO_PROFILES ||--o{ RESOURCE_REQUESTS : "requests or receives (1:N)"
+
+    CAMPAIGNS ||--o{ DONATIONS : "receives (1:N)"
+    CAMPAIGNS ||--o{ CAMPAIGN_UPDATES : "has (1:N)"
+    CAMPAIGNS ||--o{ CAMPAIGN_EXPENSES : "records (1:N)"
+    CAMPAIGNS ||--o{ IMPACT_REPORTS : "publishes (1:N)"
+    CAMPAIGNS ||--o{ VOLUNTEER_OPPORTUNITIES : "links (0:N)"
+    CAMPAIGNS ||--o{ NGO_REQUIREMENTS : "links (0:N)"
+
+    VOLUNTEER_OPPORTUNITIES ||--o{ VOLUNTEER_SHIFTS : "schedules (1:N)"
+    VOLUNTEER_SHIFTS ||--o{ VOLUNTEER_REGISTRATIONS : "contains (1:N)"
+    VOLUNTEER_REGISTRATIONS ||--o| ATTENDANCE : "tracks (1:1)"
+
+    NGO_REQUIREMENTS ||--o{ CONTRIBUTIONS : "receives (1:N)"
+    NGO_REQUIREMENTS ||--o{ REQUIREMENT_FULFILLMENTS : "logs (1:N)"
+    NGO_REQUIREMENTS ||--o{ DONATIONS : "optional link (0:N)"
+
+    RESOURCE_LISTINGS ||--o{ RESOURCE_REQUESTS : "receives (1:N)"
+    RESOURCE_REQUESTS ||--o| RESOURCE_TRANSFERS : "spawns (1:1)"
+    RESOURCE_TRANSFERS ||--o{ REQUIREMENT_FULFILLMENTS : "can fulfill (0:N)"
+    CONTRIBUTIONS ||--o{ REQUIREMENT_FULFILLMENTS : "can fulfill (0:N)"
+
+    CONSENT_RECORDS }o--o{ IMPACT_REPORTS : "authorizes media"
+    CONSENT_RECORDS }o--o{ CAMPAIGN_UPDATES : "authorizes media"

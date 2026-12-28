@@ -1,0 +1,743 @@
+import mongoose, { Types, type ClientSession } from "mongoose";
+import type {
+  ExpenseVerificationStatus,
+  ImpactReportStatus,
+} from "../constants/enums";
+import { ERROR_CODES, HTTP_STATUS } from "../constants/httpStatus";
+import { Campaign } from "../models/Campaign";
+import { CampaignExpense } from "../models/CampaignExpense";
+import { ConsentRecord } from "../models/ConsentRecord";
+import { ImpactReport } from "../models/ImpactReport";
+import { Notification } from "../models/Notification";
+import type { AuthenticatedUser } from "../types/auth.types";
+import type { TenantScope } from "../types/authz.types";
+import { ApiError } from "../utils/ApiError";
+import {
+  buildPaginatedResult,
+  type ParsedPagination,
+} from "../utils/pagination";
+import { isValidObjectIdString, withTenantFilter } from "../utils/tenantQuery";
+import { runInTransaction } from "../utils/transaction";
+import { recordAuditLog } from "./audit.service";
+import { evaluateSeparationOfDuties } from "./authorization.service";
+import type {
+  CreateBeneficiaryConsentDto,
+  CreateConsentDto,
+  CreateExpenseDto,
+  CreateImpactReportDto,
+  UpdateImpactReportDto,
+  VerifyExpenseDto,
+  VerifyImpactReportDto,
+  VoidExpenseDto,
+} from "../validators/finance.validators";
+
+function parseId(value: string, label: string): Types.ObjectId {
+  if (!isValidObjectIdString(value)) {
+    throw ApiError.badRequest(`Invalid ${label}`, ERROR_CODES.INVALID_ID);
+  }
+  return new Types.ObjectId(value);
+}
+
+export interface FinanceServiceDeps {
+  startSession?: () => Promise<ClientSession>;
+  now?: () => Date;
+}
+
+export function createFinanceService(deps: FinanceServiceDeps = {}) {
+  const startSession =
+    deps.startSession ?? (() => mongoose.connection.startSession());
+  const nowFn = deps.now ?? (() => new Date());
+
+  return {
+    // --- CampaignExpense ---
+
+    async createExpense(input: {
+      actor: AuthenticatedUser;
+      scope: TenantScope;
+      campaignId: string;
+      dto: CreateExpenseDto;
+      requestId?: string;
+      ipAddress?: string;
+    }) {
+      const campaignObjId = parseId(input.campaignId, "campaignId");
+      const actorObjId = parseId(input.actor.id, "actor userId");
+
+      const tx = await runInTransaction(startSession, async (session) => {
+        const campaign = await Campaign.findOne(
+          withTenantFilter(input.scope, { _id: campaignObjId, isDeleted: false })
+        )
+          .select("currency")
+          .session(session)
+          .lean();
+        if (!campaign) {
+          throw ApiError.notFound("Campaign not found");
+        }
+        if (campaign.currency !== input.dto.currency) {
+          throw ApiError.badRequest(
+            `Expense currency must match campaign currency (${campaign.currency})`,
+            ERROR_CODES.VALIDATION_ERROR
+          );
+        }
+
+        const [created] = await CampaignExpense.create(
+          [
+            {
+              campaignId: campaignObjId,
+              ngoProfileId: input.scope.ngoProfileId,
+              category: input.dto.category,
+              amountMinor: input.dto.amountMinor,
+              currency: input.dto.currency,
+              description: input.dto.description,
+              ...(input.dto.vendorName
+                ? { vendorName: input.dto.vendorName }
+                : {}),
+              expenseDate: input.dto.expenseDate,
+              ...(input.dto.receiptUrl
+                ? { receiptUrl: input.dto.receiptUrl }
+                : {}),
+              submittedBy: actorObjId,
+              verificationStatus: "PENDING",
+              status: "ACTIVE",
+            },
+          ],
+          { session }
+        );
+
+        await Campaign.updateOne(
+          withTenantFilter(input.scope, { _id: campaignObjId }),
+          { $inc: { totalSpentMinor: input.dto.amountMinor } },
+          { session }
+        );
+
+        await recordAuditLog({
+          actor: input.actor,
+          ngoProfileId: input.scope.ngoProfileId,
+          action: "CAMPAIGN_EXPENSE_CREATED",
+          entityType: "CampaignExpense",
+          entityId: created._id,
+          metadata: {
+            campaignId: campaignObjId.toHexString(),
+            amountMinor: input.dto.amountMinor,
+            currency: input.dto.currency,
+          },
+          requestId: input.requestId,
+          ipAddress: input.ipAddress,
+          session,
+        });
+
+        // Explicitly omit receiptUrl from standard DTO.
+        const obj = created.toObject() as unknown as Record<string, unknown>;
+        delete obj.receiptUrl;
+        return obj;
+      });
+
+      return tx.value;
+    },
+
+    async listTenantExpenses(
+      scope: TenantScope,
+      pagination: ParsedPagination,
+      filters: {
+        campaignId?: string;
+        verificationStatus?: ExpenseVerificationStatus;
+      } = {}
+    ) {
+      const filter: Record<string, unknown> = {};
+      if (filters.campaignId && isValidObjectIdString(filters.campaignId)) {
+        filter.campaignId = new Types.ObjectId(filters.campaignId);
+      }
+      if (filters.verificationStatus) {
+        filter.verificationStatus = filters.verificationStatus;
+      }
+      const scoped = withTenantFilter(scope, filter);
+
+      const [rows, total] = await Promise.all([
+        CampaignExpense.find(scoped)
+          .select("-receiptUrl")
+          .sort(pagination.sort)
+          .skip(pagination.skip)
+          .limit(pagination.limit)
+          .lean(),
+        CampaignExpense.countDocuments(scoped),
+      ]);
+
+      return buildPaginatedResult(rows, total, pagination.page, pagination.limit);
+    },
+
+    async getExpenseReceipt(input: {
+      actor: AuthenticatedUser;
+      scope: TenantScope;
+      expenseId: string;
+      requestId?: string;
+      ipAddress?: string;
+    }) {
+      const id = parseId(input.expenseId, "expenseId");
+      const doc = await CampaignExpense.findOne(
+        withTenantFilter(input.scope, { _id: id })
+      )
+        .select("_id campaignId ngoProfileId +receiptUrl")
+        .lean();
+      if (!doc) {
+        throw ApiError.notFound("Campaign expense not found");
+      }
+
+      await recordAuditLog({
+        actor: input.actor,
+        ngoProfileId: input.scope.ngoProfileId,
+        action: "EXPENSE_RECEIPT_ACCESSED",
+        entityType: "CampaignExpense",
+        entityId: id,
+        requestId: input.requestId,
+        ipAddress: input.ipAddress,
+      });
+
+      return {
+        expenseId: doc._id.toString(),
+        receiptUrl: doc.receiptUrl ?? null,
+      };
+    },
+
+    async voidExpense(input: {
+      actor: AuthenticatedUser;
+      scope: TenantScope;
+      expenseId: string;
+      dto: VoidExpenseDto;
+      requestId?: string;
+      ipAddress?: string;
+    }) {
+      const id = parseId(input.expenseId, "expenseId");
+
+      const tx = await runInTransaction(startSession, async (session) => {
+        const voided = await CampaignExpense.findOneAndUpdate(
+          withTenantFilter(input.scope, { _id: id, status: "ACTIVE" }),
+          {
+            $set: {
+              status: "VOIDED",
+              voidReason: input.dto.voidReason,
+            },
+          },
+          { returnDocument: "after", session }
+        )
+          .select("-receiptUrl")
+          .lean();
+
+        if (!voided) {
+          const exists = await CampaignExpense.findOne(
+            withTenantFilter(input.scope, { _id: id })
+          )
+            .select("status")
+            .session(session)
+            .lean();
+          if (!exists) throw ApiError.notFound("Campaign expense not found");
+          throw ApiError.conflict(
+            "Expense is already voided",
+            ERROR_CODES.CONFLICT
+          );
+        }
+
+        const decRes = await Campaign.updateOne(
+          withTenantFilter(input.scope, {
+            _id: voided.campaignId,
+            totalSpentMinor: { $gte: voided.amountMinor },
+          }),
+          { $inc: { totalSpentMinor: -voided.amountMinor } },
+          { session }
+        );
+        if (decRes.matchedCount !== 1) {
+          throw ApiError.conflict(
+            "Campaign spent aggregate inconsistency prevented voiding",
+            ERROR_CODES.CONFLICT
+          );
+        }
+
+        await recordAuditLog({
+          actor: input.actor,
+          ngoProfileId: input.scope.ngoProfileId,
+          action: "CAMPAIGN_EXPENSE_VOIDED",
+          entityType: "CampaignExpense",
+          entityId: id,
+          metadata: {
+            campaignId: voided.campaignId.toString(),
+            amountMinor: voided.amountMinor,
+          },
+          requestId: input.requestId,
+          ipAddress: input.ipAddress,
+          session,
+        });
+
+        return voided;
+      });
+
+      return tx.value;
+    },
+
+    async verifyExpense(input: {
+      actor: AuthenticatedUser;
+      expenseId: string;
+      dto: VerifyExpenseDto;
+      requestId?: string;
+      ipAddress?: string;
+    }) {
+      const id = parseId(input.expenseId, "expenseId");
+      const actorObjId = parseId(input.actor.id, "actor userId");
+
+      const existing = await CampaignExpense.findById(id)
+        .select("ngoProfileId submittedBy status verificationStatus")
+        .lean();
+      if (!existing) {
+        throw ApiError.notFound("Campaign expense not found");
+      }
+      if (existing.status !== "ACTIVE") {
+        throw ApiError.conflict(
+          "Voided expenses cannot be verified",
+          ERROR_CODES.CONFLICT
+        );
+      }
+
+      const sod = evaluateSeparationOfDuties({
+        actorUserId: input.actor.id,
+        resourceOwnerOrSubmitterId: existing.submittedBy.toString(),
+        action: "VERIFY_EXPENSE",
+      });
+      if (!sod.allowed) {
+        throw new ApiError(
+          HTTP_STATUS.FORBIDDEN,
+          "You cannot verify an expense you submitted",
+          ERROR_CODES.SOD_VIOLATION
+        );
+      }
+
+      const updated = await CampaignExpense.findOneAndUpdate(
+        { _id: id, status: "ACTIVE", verificationStatus: "PENDING" },
+        {
+          $set: {
+            verificationStatus: input.dto.decision,
+            verifiedBy: actorObjId,
+          },
+        },
+        { returnDocument: "after" }
+      )
+        .select("-receiptUrl")
+        .lean();
+
+      if (!updated) {
+        throw ApiError.conflict(
+          "Only PENDING active expenses may be verified",
+          ERROR_CODES.CONFLICT
+        );
+      }
+
+      await recordAuditLog({
+        actor: input.actor,
+        ngoProfileId: existing.ngoProfileId,
+        action: `CAMPAIGN_EXPENSE_${input.dto.decision}`,
+        entityType: "CampaignExpense",
+        entityId: id,
+        requestId: input.requestId,
+        ipAddress: input.ipAddress,
+      });
+
+      return updated;
+    },
+
+    // --- ImpactReport ---
+
+    async listPublicImpactReports(
+      campaignId: string,
+      pagination: ParsedPagination
+    ) {
+      const objId = parseId(campaignId, "campaignId");
+      const query = {
+        campaignId: objId,
+        verificationStatus: "VERIFIED" as const,
+      };
+      const [rows, total] = await Promise.all([
+        ImpactReport.find(query)
+          .sort(pagination.sort)
+          .skip(pagination.skip)
+          .limit(pagination.limit)
+          .lean(),
+        ImpactReport.countDocuments(query),
+      ]);
+      return buildPaginatedResult(rows, total, pagination.page, pagination.limit);
+    },
+
+    async createImpactReport(input: {
+      actor: AuthenticatedUser;
+      scope: TenantScope;
+      dto: CreateImpactReportDto;
+      requestId?: string;
+      ipAddress?: string;
+    }) {
+      const campaignObjId = parseId(input.dto.campaignId, "campaignId");
+      const actorObjId = parseId(input.actor.id, "actor userId");
+
+      const campaign = await Campaign.findOne(
+        withTenantFilter(input.scope, { _id: campaignObjId, isDeleted: false })
+      )
+        .select("_id")
+        .lean();
+      if (!campaign) {
+        throw ApiError.notFound("Campaign not found for this NGO");
+      }
+
+      const created = await ImpactReport.create({
+        campaignId: campaignObjId,
+        ngoProfileId: input.scope.ngoProfileId,
+        title: input.dto.title,
+        beneficiariesReached: input.dto.beneficiariesReached,
+        resourcesDistributed: input.dto.resourcesDistributed,
+        outcomesAchieved: input.dto.outcomesAchieved,
+        supportingEvidenceUrls: input.dto.supportingEvidenceUrls,
+        consentRecordIds: input.dto.consentRecordIds.map(
+          (id) => new Types.ObjectId(id)
+        ),
+        reportingPeriodStart: input.dto.reportingPeriodStart,
+        reportingPeriodEnd: input.dto.reportingPeriodEnd,
+        currency: input.dto.currency,
+        fundsReceivedMinor: input.dto.fundsReceivedMinor,
+        fundsSpentMinor: input.dto.fundsSpentMinor,
+        verificationStatus: "DRAFT",
+        createdBy: actorObjId,
+      });
+
+      await recordAuditLog({
+        actor: input.actor,
+        ngoProfileId: input.scope.ngoProfileId,
+        action: "IMPACT_REPORT_CREATED",
+        entityType: "ImpactReport",
+        entityId: created._id,
+        requestId: input.requestId,
+        ipAddress: input.ipAddress,
+      });
+
+      return created.toObject();
+    },
+
+    async listTenantImpactReports(
+      scope: TenantScope,
+      pagination: ParsedPagination,
+      filters: {
+        campaignId?: string;
+        verificationStatus?: ImpactReportStatus;
+      } = {}
+    ) {
+      const filter: Record<string, unknown> = {};
+      if (filters.campaignId && isValidObjectIdString(filters.campaignId)) {
+        filter.campaignId = new Types.ObjectId(filters.campaignId);
+      }
+      if (filters.verificationStatus) {
+        filter.verificationStatus = filters.verificationStatus;
+      }
+      const scoped = withTenantFilter(scope, filter);
+
+      const [rows, total] = await Promise.all([
+        ImpactReport.find(scoped)
+          .sort(pagination.sort)
+          .skip(pagination.skip)
+          .limit(pagination.limit)
+          .lean(),
+        ImpactReport.countDocuments(scoped),
+      ]);
+      return buildPaginatedResult(rows, total, pagination.page, pagination.limit);
+    },
+
+    async updateImpactReport(input: {
+      actor: AuthenticatedUser;
+      scope: TenantScope;
+      reportId: string;
+      dto: UpdateImpactReportDto;
+    }) {
+      const id = parseId(input.reportId, "reportId");
+      const updateSet: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(input.dto)) {
+        if (v !== undefined) updateSet[k] = v;
+      }
+
+      const updated = await ImpactReport.findOneAndUpdate(
+        withTenantFilter(input.scope, {
+          _id: id,
+          verificationStatus: { $in: ["DRAFT", "REJECTED"] },
+        }),
+        { $set: updateSet },
+        { returnDocument: "after", runValidators: true }
+      ).lean();
+
+      if (!updated) {
+        const exists = await ImpactReport.findOne(
+          withTenantFilter(input.scope, { _id: id })
+        )
+          .select("verificationStatus")
+          .lean();
+        if (!exists) throw ApiError.notFound("Impact report not found");
+        throw ApiError.conflict(
+          "Only DRAFT or REJECTED impact reports may be edited",
+          ERROR_CODES.CONFLICT
+        );
+      }
+      return updated;
+    },
+
+    async submitImpactReport(input: {
+      actor: AuthenticatedUser;
+      scope: TenantScope;
+      reportId: string;
+      requestId?: string;
+      ipAddress?: string;
+    }) {
+      const id = parseId(input.reportId, "reportId");
+      const updated = await ImpactReport.findOneAndUpdate(
+        withTenantFilter(input.scope, {
+          _id: id,
+          verificationStatus: { $in: ["DRAFT", "REJECTED"] },
+        }),
+        { $set: { verificationStatus: "PENDING" } },
+        { returnDocument: "after" }
+      ).lean();
+
+      if (!updated) {
+        const exists = await ImpactReport.findOne(
+          withTenantFilter(input.scope, { _id: id })
+        )
+          .select("verificationStatus")
+          .lean();
+        if (!exists) throw ApiError.notFound("Impact report not found");
+        throw ApiError.conflict(
+          "Only DRAFT or REJECTED impact reports may be submitted",
+          ERROR_CODES.CONFLICT
+        );
+      }
+
+      await recordAuditLog({
+        actor: input.actor,
+        ngoProfileId: input.scope.ngoProfileId,
+        action: "IMPACT_REPORT_SUBMITTED",
+        entityType: "ImpactReport",
+        entityId: id,
+        requestId: input.requestId,
+        ipAddress: input.ipAddress,
+      });
+
+      return updated;
+    },
+
+    async verifyImpactReport(input: {
+      actor: AuthenticatedUser;
+      reportId: string;
+      dto: VerifyImpactReportDto;
+      requestId?: string;
+      ipAddress?: string;
+    }) {
+      const id = parseId(input.reportId, "reportId");
+      const actorObjId = parseId(input.actor.id, "actor userId");
+
+      const existing = await ImpactReport.findById(id)
+        .select("ngoProfileId createdBy verificationStatus")
+        .lean();
+      if (!existing) {
+        throw ApiError.notFound("Impact report not found");
+      }
+
+      const sod = evaluateSeparationOfDuties({
+        actorUserId: input.actor.id,
+        resourceOwnerOrSubmitterId: existing.createdBy.toString(),
+        action: "VERIFY_IMPACT_REPORT",
+      });
+      if (!sod.allowed) {
+        throw new ApiError(
+          HTTP_STATUS.FORBIDDEN,
+          "You cannot verify an impact report you created",
+          ERROR_CODES.SOD_VIOLATION
+        );
+      }
+
+      const now = nowFn();
+      const updated = await ImpactReport.findOneAndUpdate(
+        { _id: id, verificationStatus: "PENDING" },
+        {
+          $set: {
+            verificationStatus: input.dto.decision,
+            verifiedBy: actorObjId,
+            ...(input.dto.decision === "VERIFIED" ? { publishedAt: now } : {}),
+          },
+        },
+        { returnDocument: "after" }
+      ).lean();
+
+      if (!updated) {
+        throw ApiError.conflict(
+          "Only PENDING impact reports may be verified",
+          ERROR_CODES.CONFLICT
+        );
+      }
+
+      await recordAuditLog({
+        actor: input.actor,
+        ngoProfileId: existing.ngoProfileId,
+        action: `IMPACT_REPORT_${input.dto.decision}`,
+        entityType: "ImpactReport",
+        entityId: id,
+        requestId: input.requestId,
+        ipAddress: input.ipAddress,
+      });
+
+      return updated;
+    },
+
+    // --- Notifications (strictly recipient-scoped) ---
+
+    async listMyNotifications(
+      actor: AuthenticatedUser,
+      pagination: ParsedPagination,
+      filters: { isRead?: boolean } = {}
+    ) {
+      const userObjId = parseId(actor.id, "actor userId");
+      const query: Record<string, unknown> = { recipientUserId: userObjId };
+      if (filters.isRead !== undefined) query.isRead = filters.isRead;
+
+      const [rows, total] = await Promise.all([
+        Notification.find(query)
+          .sort(pagination.sort)
+          .skip(pagination.skip)
+          .limit(pagination.limit)
+          .lean(),
+        Notification.countDocuments(query),
+      ]);
+      return buildPaginatedResult(rows, total, pagination.page, pagination.limit);
+    },
+
+    async getMyUnreadCount(actor: AuthenticatedUser): Promise<number> {
+      const userObjId = parseId(actor.id, "actor userId");
+      return Notification.countDocuments({
+        recipientUserId: userObjId,
+        isRead: false,
+      });
+    },
+
+    async markNotificationRead(actor: AuthenticatedUser, notificationId: string) {
+      const userObjId = parseId(actor.id, "actor userId");
+      const id = parseId(notificationId, "notificationId");
+
+      const updated = await Notification.findOneAndUpdate(
+        { _id: id, recipientUserId: userObjId },
+        { $set: { isRead: true, readAt: nowFn() } },
+        { returnDocument: "after" }
+      ).lean();
+      if (!updated) {
+        throw ApiError.notFound("Notification not found");
+      }
+      return updated;
+    },
+
+    async markAllNotificationsRead(actor: AuthenticatedUser): Promise<number> {
+      const userObjId = parseId(actor.id, "actor userId");
+      const res = await Notification.updateMany(
+        { recipientUserId: userObjId, isRead: false },
+        { $set: { isRead: true, readAt: nowFn() } }
+      );
+      return res.modifiedCount;
+    },
+
+    // --- ConsentRecord (strictly append-only per M-03) ---
+
+    async recordMyConsent(input: {
+      actor: AuthenticatedUser;
+      dto: CreateConsentDto;
+      requestId?: string;
+      ipAddress?: string;
+    }) {
+      const userObjId = parseId(input.actor.id, "actor userId");
+      const now = nowFn();
+
+      const created = await ConsentRecord.create({
+        userId: userObjId,
+        consentType: input.dto.consentType,
+        status: input.dto.status,
+        policyVersion: input.dto.policyVersion,
+        consentedAt: now,
+        ...(input.dto.status === "WITHDRAWN" ? { withdrawnAt: now } : {}),
+        ...(input.dto.campaignId
+          ? { campaignId: parseId(input.dto.campaignId, "campaignId") }
+          : {}),
+        ...(input.dto.notes ? { notes: input.dto.notes } : {}),
+      });
+
+      await recordAuditLog({
+        actor: input.actor,
+        action: `CONSENT_${input.dto.status}`,
+        entityType: "ConsentRecord",
+        entityId: created._id,
+        metadata: { consentType: input.dto.consentType },
+        requestId: input.requestId,
+        ipAddress: input.ipAddress,
+      });
+
+      return created.toObject();
+    },
+
+    async listMyConsents(actor: AuthenticatedUser, pagination: ParsedPagination) {
+      const userObjId = parseId(actor.id, "actor userId");
+      const query = { userId: userObjId };
+      const [rows, total] = await Promise.all([
+        ConsentRecord.find(query)
+          .sort(pagination.sort)
+          .skip(pagination.skip)
+          .limit(pagination.limit)
+          .lean(),
+        ConsentRecord.countDocuments(query),
+      ]);
+      return buildPaginatedResult(rows, total, pagination.page, pagination.limit);
+    },
+
+    async recordBeneficiaryConsent(input: {
+      actor: AuthenticatedUser;
+      scope: TenantScope;
+      dto: CreateBeneficiaryConsentDto;
+      requestId?: string;
+      ipAddress?: string;
+    }) {
+      let campaignObjId: Types.ObjectId | undefined;
+      if (input.dto.campaignId) {
+        campaignObjId = parseId(input.dto.campaignId, "campaignId");
+        const campaign = await Campaign.findOne(
+          withTenantFilter(input.scope, { _id: campaignObjId, isDeleted: false })
+        )
+          .select("_id")
+          .lean();
+        if (!campaign) {
+          throw ApiError.notFound("Campaign not found for this NGO");
+        }
+      }
+
+      const now = nowFn();
+      const created = await ConsentRecord.create({
+        userId: parseId(input.dto.subjectUserId, "subjectUserId"),
+        consentType: input.dto.consentType,
+        status: input.dto.status,
+        policyVersion: input.dto.policyVersion,
+        consentedAt: now,
+        ...(input.dto.status === "WITHDRAWN" ? { withdrawnAt: now } : {}),
+        ...(campaignObjId ? { campaignId: campaignObjId } : {}),
+        ...(input.dto.notes ? { notes: input.dto.notes } : {}),
+      });
+
+      await recordAuditLog({
+        actor: input.actor,
+        ngoProfileId: input.scope.ngoProfileId,
+        action: "BENEFICIARY_CONSENT_RECORDED",
+        entityType: "ConsentRecord",
+        entityId: created._id,
+        metadata: {
+          consentType: input.dto.consentType,
+          status: input.dto.status,
+        },
+        requestId: input.requestId,
+        ipAddress: input.ipAddress,
+      });
+
+      return created.toObject();
+    },
+  };
+}
+
+export type FinanceService = ReturnType<typeof createFinanceService>;

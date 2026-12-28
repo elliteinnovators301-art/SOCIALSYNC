@@ -1,0 +1,747 @@
+import crypto from "node:crypto";
+import mongoose, { Types, type ClientSession } from "mongoose";
+import type {
+  ContributionStatus,
+  ContributionType,
+  DonationStatus,
+  DonationType,
+} from "../constants/enums";
+import { ERROR_CODES, HTTP_STATUS } from "../constants/httpStatus";
+import { Campaign } from "../models/Campaign";
+import { Contribution, type IContribution } from "../models/Contribution";
+import { Donation, type IDonation } from "../models/Donation";
+import { NGOProfile } from "../models/NGOProfile";
+import { NGORequirement } from "../models/NGORequirement";
+import { User } from "../models/User";
+import type { AuthenticatedUser } from "../types/auth.types";
+import type { AuthorizationContext, TenantScope } from "../types/authz.types";
+import { ApiError } from "../utils/ApiError";
+import {
+  maskAnonymousContribution,
+  maskAnonymousDonation,
+} from "../utils/fieldMasking";
+import {
+  buildPaginatedResult,
+  type PaginatedResult,
+  type ParsedPagination,
+} from "../utils/pagination";
+import { normalizeUnit } from "../utils/requirementMath";
+import { isValidObjectIdString, withTenantFilter } from "../utils/tenantQuery";
+import { runInTransaction } from "../utils/transaction";
+import { recordAuditLog } from "./audit.service";
+import type {
+  CreateContributionDto,
+  CreateSandboxDonationDto,
+  ReverseDonationDto,
+} from "../validators/donation.validators";
+
+export interface SafeDonationDto {
+  id: string;
+  campaignId: string;
+  ngoProfileId: string;
+  requirementId?: string;
+  donorUserId?: string;
+  donorName?: string;
+  amountMinor: number;
+  currency: string;
+  donationType: DonationType;
+  isSandbox: boolean;
+  sandboxTransactionRef: string;
+  donationDate: Date;
+  status: DonationStatus;
+  failureReason?: string;
+  isAnonymous: boolean;
+  isIdentityMasked: boolean;
+  donorMessage?: string;
+  reversalReason?: string;
+  reversedBy?: string;
+  reversedAt?: Date;
+}
+
+export interface SafeContributionDto {
+  id: string;
+  requirementId: string;
+  ngoProfileId: string;
+  contributorUserId?: string;
+  contributorName?: string;
+  contributionType: ContributionType;
+  quantity: number;
+  unit: string;
+  donationId?: string;
+  contributionDate: Date;
+  status: ContributionStatus;
+  isAnonymous: boolean;
+  isIdentityMasked: boolean;
+  notes?: string;
+}
+
+function toSafeDonationDto(
+  doc: IDonation & { _id: { toString(): string } },
+  viewerContext: AuthorizationContext,
+  donorName?: string
+): SafeDonationDto {
+  const masked = maskAnonymousDonation(
+    {
+      isAnonymous: doc.isAnonymous,
+      donorUserId: doc.donorUserId.toString(),
+      donorName,
+    },
+    viewerContext
+  );
+
+  return {
+    id: doc._id.toString(),
+    campaignId: doc.campaignId.toString(),
+    ngoProfileId: doc.ngoProfileId.toString(),
+    ...(doc.requirementId ? { requirementId: doc.requirementId.toString() } : {}),
+    ...(masked.donorUserId ? { donorUserId: String(masked.donorUserId) } : {}),
+    ...(masked.donorName ? { donorName: masked.donorName } : {}),
+    amountMinor: doc.amountMinor,
+    currency: doc.currency,
+    donationType: doc.donationType,
+    isSandbox: true,
+    sandboxTransactionRef: doc.sandboxTransactionRef,
+    donationDate: doc.donationDate,
+    status: doc.status,
+    ...(doc.failureReason ? { failureReason: doc.failureReason } : {}),
+    isAnonymous: doc.isAnonymous,
+    isIdentityMasked: masked.isIdentityMasked,
+    ...(doc.donorMessage ? { donorMessage: doc.donorMessage } : {}),
+    ...(doc.reversalReason ? { reversalReason: doc.reversalReason } : {}),
+    ...(doc.reversedBy ? { reversedBy: doc.reversedBy.toString() } : {}),
+    ...(doc.reversedAt ? { reversedAt: doc.reversedAt } : {}),
+  };
+}
+
+function toSafeContributionDto(
+  doc: IContribution & { _id: { toString(): string } },
+  viewerContext: AuthorizationContext,
+  contributorName?: string
+): SafeContributionDto {
+  const masked = maskAnonymousContribution(
+    {
+      isAnonymous: doc.isAnonymous,
+      contributorUserId: doc.contributorUserId.toString(),
+      contributorName,
+    },
+    viewerContext
+  );
+
+  return {
+    id: doc._id.toString(),
+    requirementId: doc.requirementId.toString(),
+    ngoProfileId: doc.ngoProfileId.toString(),
+    ...(masked.contributorUserId
+      ? { contributorUserId: String(masked.contributorUserId) }
+      : {}),
+    ...(masked.contributorName
+      ? { contributorName: masked.contributorName }
+      : {}),
+    contributionType: doc.contributionType,
+    quantity: doc.quantity,
+    unit: doc.unit,
+    ...(doc.donationId ? { donationId: doc.donationId.toString() } : {}),
+    contributionDate: doc.contributionDate,
+    status: doc.status,
+    isAnonymous: doc.isAnonymous,
+    isIdentityMasked: masked.isIdentityMasked,
+    ...(doc.notes ? { notes: doc.notes } : {}),
+  };
+}
+
+function parseId(value: string, label: string): Types.ObjectId {
+  if (!isValidObjectIdString(value)) {
+    throw ApiError.badRequest(`Invalid ${label}`, ERROR_CODES.INVALID_ID);
+  }
+  return new Types.ObjectId(value);
+}
+
+function buildSandboxRef(): string {
+  return `SBX-${Date.now()}-${crypto.randomBytes(6).toString("hex").toUpperCase()}`;
+}
+
+export interface DonationServiceDeps {
+  startSession?: () => Promise<ClientSession>;
+  now?: () => Date;
+}
+
+export function createDonationService(deps: DonationServiceDeps = {}) {
+  const startSession =
+    deps.startSession ?? (() => mongoose.connection.startSession());
+  const nowFn = deps.now ?? (() => new Date());
+
+  return {
+    /**
+     * Strictly SANDBOX donation creation (`isSandbox: true`).
+     * Idempotent per `(donorUserId, idempotencyKey)` and atomically updates
+     * `Campaign.totalRaisedMinor` + `successfulDonationCount` ONLY on `SUCCEEDED`.
+     */
+    async createSandboxDonation(input: {
+      actor: AuthenticatedUser;
+      campaignId: string;
+      idempotencyKey: string;
+      dto: CreateSandboxDonationDto;
+      requestId?: string;
+      ipAddress?: string;
+    }): Promise<{ donation: SafeDonationDto; replayed: boolean }> {
+      const donorObjId = parseId(input.actor.id, "actor userId");
+      const campaignObjId = parseId(input.campaignId, "campaignId");
+      const idempotencyKey = input.idempotencyKey.trim();
+      if (idempotencyKey.length < 8 || idempotencyKey.length > 128) {
+        throw ApiError.badRequest(
+          "Idempotency-Key must be between 8 and 128 characters",
+          ERROR_CODES.VALIDATION_ERROR
+        );
+      }
+
+      const viewerContext: AuthorizationContext = { actor: input.actor };
+
+      // Fast-path replay check before opening a transaction.
+      const existingReplay = await Donation.findOne({
+        donorUserId: donorObjId,
+        idempotencyKey,
+      }).lean();
+      if (existingReplay) {
+        if (
+          existingReplay.campaignId.toString() !== campaignObjId.toHexString() ||
+          existingReplay.amountMinor !== input.dto.amountMinor ||
+          existingReplay.currency !== input.dto.currency
+        ) {
+          throw ApiError.conflict(
+            "Idempotency-Key was already used with different donation parameters",
+            ERROR_CODES.CONFLICT
+          );
+        }
+        return {
+          donation: toSafeDonationDto(
+            existingReplay as unknown as IDonation & { _id: Types.ObjectId },
+            viewerContext,
+            input.actor.fullName
+          ),
+          replayed: true,
+        };
+      }
+
+      try {
+        const tx = await runInTransaction(startSession, async (session) => {
+          const campaign = await Campaign.findOne({
+            _id: campaignObjId,
+            isDeleted: false,
+            status: "ACTIVE",
+          })
+            .select("ngoProfileId currency status")
+            .session(session)
+            .lean();
+
+          if (!campaign) {
+            throw ApiError.notFound("Active campaign not found");
+          }
+
+          if (campaign.currency !== input.dto.currency) {
+            throw ApiError.badRequest(
+              `Donation currency must match campaign currency (${campaign.currency})`,
+              ERROR_CODES.VALIDATION_ERROR
+            );
+          }
+
+          const ngo = await NGOProfile.findOne({
+            _id: campaign.ngoProfileId,
+            isDeleted: false,
+          })
+            .select("verificationStatus")
+            .session(session)
+            .lean();
+          if (!ngo || ngo.verificationStatus !== "VERIFIED") {
+            throw new ApiError(
+              HTTP_STATUS.FORBIDDEN,
+              "Only verified NGOs may receive sandbox donations",
+              ERROR_CODES.NGO_NOT_VERIFIED
+            );
+          }
+
+          let reqObjId: Types.ObjectId | undefined;
+          if (input.dto.requirementId) {
+            reqObjId = parseId(input.dto.requirementId, "requirementId");
+            const reqDoc = await NGORequirement.findOne({
+              _id: reqObjId,
+              ngoProfileId: campaign.ngoProfileId,
+            })
+              .select("_id")
+              .session(session)
+              .lean();
+            if (!reqDoc) {
+              throw ApiError.notFound("Requirement not found for this NGO");
+            }
+          }
+
+          const outcomeStatus: DonationStatus =
+            input.dto.simulateOutcome === "FAILED" ? "FAILED" : "SUCCEEDED";
+          const now = nowFn();
+
+          const [created] = await Donation.create(
+            [
+              {
+                donorUserId: donorObjId,
+                campaignId: campaignObjId,
+                ngoProfileId: campaign.ngoProfileId,
+                ...(reqObjId ? { requirementId: reqObjId } : {}),
+                amountMinor: input.dto.amountMinor,
+                currency: input.dto.currency,
+                donationType: input.dto.donationType,
+                isSandbox: true,
+                sandboxTransactionRef: buildSandboxRef(),
+                idempotencyKey,
+                donationDate: now,
+                status: outcomeStatus,
+                ...(outcomeStatus === "FAILED"
+                  ? { failureReason: "Simulated sandbox failure" }
+                  : {}),
+                isAnonymous: input.dto.isAnonymous,
+                ...(input.dto.donorMessage
+                  ? { donorMessage: input.dto.donorMessage }
+                  : {}),
+              },
+            ],
+            { session }
+          );
+
+          if (outcomeStatus === "SUCCEEDED") {
+            const incRes = await Campaign.updateOne(
+              { _id: campaignObjId, isDeleted: false, status: "ACTIVE" },
+              {
+                $inc: {
+                  totalRaisedMinor: input.dto.amountMinor,
+                  successfulDonationCount: 1,
+                },
+              },
+              { session }
+            );
+            if (incRes.matchedCount !== 1) {
+              throw ApiError.conflict(
+                "Campaign is no longer accepting donations",
+                ERROR_CODES.CONFLICT
+              );
+            }
+          }
+
+          await recordAuditLog({
+            actor: input.actor,
+            ngoProfileId: campaign.ngoProfileId,
+            action:
+              outcomeStatus === "SUCCEEDED"
+                ? "DONATION_SANDBOX_SUCCEEDED"
+                : "DONATION_SANDBOX_FAILED",
+            entityType: "Donation",
+            entityId: created._id,
+            metadata: {
+              campaignId: campaignObjId.toHexString(),
+              amountMinor: input.dto.amountMinor,
+              currency: input.dto.currency,
+              isSandbox: true,
+              isAnonymous: input.dto.isAnonymous,
+            },
+            requestId: input.requestId,
+            ipAddress: input.ipAddress,
+            session,
+          });
+
+          return created.toObject() as unknown as IDonation & {
+            _id: Types.ObjectId;
+          };
+        });
+
+        return {
+          donation: toSafeDonationDto(
+            tx.value,
+            viewerContext,
+            input.actor.fullName
+          ),
+          replayed: false,
+        };
+      } catch (err) {
+        // Concurrent duplicate key race on (donorUserId, idempotencyKey): replay safely!
+        if ((err as { code?: number })?.code === 11000) {
+          const replay = await Donation.findOne({
+            donorUserId: donorObjId,
+            idempotencyKey,
+          }).lean();
+          if (replay) {
+            if (
+              replay.campaignId.toString() !== campaignObjId.toHexString() ||
+              replay.amountMinor !== input.dto.amountMinor ||
+              replay.currency !== input.dto.currency
+            ) {
+              throw ApiError.conflict(
+                "Idempotency-Key was already used with different donation parameters",
+                ERROR_CODES.CONFLICT
+              );
+            }
+            return {
+              donation: toSafeDonationDto(
+                replay as unknown as IDonation & { _id: Types.ObjectId },
+                viewerContext,
+                input.actor.fullName
+              ),
+              replayed: true,
+            };
+          }
+        }
+        throw err;
+      }
+    },
+
+    async listMyDonations(
+      actor: AuthenticatedUser,
+      pagination: ParsedPagination
+    ): Promise<PaginatedResult<SafeDonationDto>> {
+      const donorObjId = parseId(actor.id, "actor userId");
+      const query = { donorUserId: donorObjId };
+      const viewerContext: AuthorizationContext = { actor };
+
+      const [rows, total] = await Promise.all([
+        Donation.find(query)
+          .sort(pagination.sort)
+          .skip(pagination.skip)
+          .limit(pagination.limit)
+          .lean(),
+        Donation.countDocuments(query),
+      ]);
+
+      return buildPaginatedResult(
+        rows.map((r) =>
+          toSafeDonationDto(
+            r as unknown as IDonation & { _id: Types.ObjectId },
+            viewerContext,
+            actor.fullName
+          )
+        ),
+        total,
+        pagination.page,
+        pagination.limit
+      );
+    },
+
+    async listTenantDonations(
+      actor: AuthenticatedUser,
+      scope: TenantScope,
+      pagination: ParsedPagination,
+      filters: { status?: DonationStatus; campaignId?: string } = {},
+      tenantContext?: AuthorizationContext["tenantContext"]
+    ): Promise<PaginatedResult<SafeDonationDto>> {
+      const filter: Record<string, unknown> = {};
+      if (filters.status) filter.status = filters.status;
+      if (filters.campaignId && isValidObjectIdString(filters.campaignId)) {
+        filter.campaignId = new Types.ObjectId(filters.campaignId);
+      }
+
+      const scoped = withTenantFilter(scope, filter);
+      const viewerContext: AuthorizationContext = { actor, tenantContext };
+
+      const [rows, total] = await Promise.all([
+        Donation.find(scoped)
+          .sort(pagination.sort)
+          .skip(pagination.skip)
+          .limit(pagination.limit)
+          .lean(),
+        Donation.countDocuments(scoped),
+      ]);
+
+      return buildPaginatedResult(
+        rows.map((r) =>
+          toSafeDonationDto(
+            r as unknown as IDonation & { _id: Types.ObjectId },
+            viewerContext
+          )
+        ),
+        total,
+        pagination.page,
+        pagination.limit
+      );
+    },
+
+    async getTenantDonationById(
+      actor: AuthenticatedUser,
+      scope: TenantScope,
+      donationId: string,
+      tenantContext?: AuthorizationContext["tenantContext"]
+    ): Promise<SafeDonationDto> {
+      const id = parseId(donationId, "donationId");
+      const doc = await Donation.findOne(
+        withTenantFilter(scope, { _id: id })
+      ).lean();
+      if (!doc) {
+        throw ApiError.notFound("Donation not found");
+      }
+      return toSafeDonationDto(
+        doc as unknown as IDonation & { _id: Types.ObjectId },
+        { actor, tenantContext }
+      );
+    },
+
+    /**
+     * Platform-scoped atomic donation reversal (per approved Phase 4.4A RBAC matrix).
+     * Reverses `SUCCEEDED -> REVERSED` and decrements campaign aggregates atomically.
+     */
+    async reverseDonation(input: {
+      actor: AuthenticatedUser;
+      donationId: string;
+      dto: ReverseDonationDto;
+      requestId?: string;
+      ipAddress?: string;
+    }): Promise<SafeDonationDto> {
+      const donationObjId = parseId(input.donationId, "donationId");
+      const actorObjId = parseId(input.actor.id, "actor userId");
+
+      const tx = await runInTransaction(startSession, async (session) => {
+        const now = nowFn();
+        const reversed = await Donation.findOneAndUpdate(
+          { _id: donationObjId, status: "SUCCEEDED" },
+          {
+            $set: {
+              status: "REVERSED",
+              reversalReason: input.dto.reversalReason,
+              reversedBy: actorObjId,
+              reversedAt: now,
+            },
+          },
+          { returnDocument: "after", session, runValidators: true }
+        ).lean();
+
+        if (!reversed) {
+          const exists = await Donation.findById(donationObjId)
+            .select("status")
+            .session(session)
+            .lean();
+          if (!exists) throw ApiError.notFound("Donation not found");
+          throw ApiError.conflict(
+            `Only SUCCEEDED donations may be reversed (current: ${exists.status})`,
+            ERROR_CODES.CONFLICT
+          );
+        }
+
+        const decRes = await Campaign.updateOne(
+          {
+            _id: reversed.campaignId,
+            totalRaisedMinor: { $gte: reversed.amountMinor },
+            successfulDonationCount: { $gte: 1 },
+          },
+          {
+            $inc: {
+              totalRaisedMinor: -reversed.amountMinor,
+              successfulDonationCount: -1,
+            },
+          },
+          { session }
+        );
+        if (decRes.matchedCount !== 1) {
+          throw ApiError.conflict(
+            "Campaign aggregate inconsistency prevented donation reversal",
+            ERROR_CODES.CONFLICT
+          );
+        }
+
+        await recordAuditLog({
+          actor: input.actor,
+          ngoProfileId: reversed.ngoProfileId,
+          action: "DONATION_REVERSED",
+          entityType: "Donation",
+          entityId: reversed._id,
+          metadata: {
+            campaignId: reversed.campaignId.toString(),
+            amountMinor: reversed.amountMinor,
+            currency: reversed.currency,
+          },
+          requestId: input.requestId,
+          ipAddress: input.ipAddress,
+          session,
+        });
+
+        return reversed as unknown as IDonation & { _id: Types.ObjectId };
+      });
+
+      return toSafeDonationDto(tx.value, { actor: input.actor });
+    },
+
+    /** Audited PLATFORM_ADMIN unmasking of an anonymous donation's donor identity. */
+    async unmaskAnonymousDonation(input: {
+      actor: AuthenticatedUser;
+      donationId: string;
+      requestId?: string;
+      ipAddress?: string;
+    }): Promise<SafeDonationDto & { donorEmail?: string }> {
+      const id = parseId(input.donationId, "donationId");
+      const doc = await Donation.findById(id).lean();
+      if (!doc) {
+        throw ApiError.notFound("Donation not found");
+      }
+      const donor = await User.findById(doc.donorUserId)
+        .select("fullName email")
+        .lean();
+
+      await recordAuditLog({
+        actor: input.actor,
+        ngoProfileId: doc.ngoProfileId,
+        action: "DONATION_IDENTITY_UNMASKED",
+        entityType: "Donation",
+        entityId: doc._id,
+        requestId: input.requestId,
+        ipAddress: input.ipAddress,
+      });
+
+      return {
+        ...toSafeDonationDto(
+          doc as unknown as IDonation & { _id: Types.ObjectId },
+          { actor: input.actor },
+          donor?.fullName
+        ),
+        ...(donor?.email ? { donorEmail: donor.email } : {}),
+      };
+    },
+
+    // --- Contributions ---
+
+    async createContribution(input: {
+      actor: AuthenticatedUser;
+      scope: TenantScope;
+      dto: CreateContributionDto;
+      requestId?: string;
+      ipAddress?: string;
+    }): Promise<SafeContributionDto> {
+      const actorObjId = parseId(input.actor.id, "actor userId");
+      const reqObjId = parseId(input.dto.requirementId, "requirementId");
+
+      const requirement = await NGORequirement.findOne(
+        withTenantFilter(input.scope, { _id: reqObjId })
+      )
+        .select("_id unit status")
+        .lean();
+      if (!requirement) {
+        throw ApiError.notFound("NGO requirement not found");
+      }
+
+      if (input.dto.contributionType === "IN_KIND") {
+        if (normalizeUnit(input.dto.unit) !== normalizeUnit(requirement.unit)) {
+          throw ApiError.badRequest(
+            `Unit mismatch: expected '${requirement.unit}'`,
+            ERROR_CODES.VALIDATION_ERROR
+          );
+        }
+      }
+
+      let donationObjId: Types.ObjectId | undefined;
+      if (input.dto.contributionType === "MONETARY_SANDBOX") {
+        donationObjId = parseId(input.dto.donationId!, "donationId");
+        const donation = await Donation.findOne(
+          withTenantFilter(input.scope, {
+            _id: donationObjId,
+            status: "SUCCEEDED",
+          })
+        )
+          .select("_id donorUserId")
+          .lean();
+        if (!donation) {
+          throw ApiError.notFound(
+            "Valid SUCCEEDED sandbox donation not found for this NGO"
+          );
+        }
+      }
+
+      try {
+        const created = await Contribution.create({
+          requirementId: reqObjId,
+          ngoProfileId: input.scope.ngoProfileId,
+          contributorUserId: actorObjId,
+          contributionType: input.dto.contributionType,
+          quantity: input.dto.quantity,
+          unit: normalizeUnit(input.dto.unit),
+          ...(donationObjId ? { donationId: donationObjId } : {}),
+          contributionDate: nowFn(),
+          status:
+            input.dto.contributionType === "MONETARY_SANDBOX"
+              ? "DELIVERED"
+              : "PLEDGED",
+          isAnonymous: input.dto.isAnonymous,
+          ...(input.dto.notes ? { notes: input.dto.notes } : {}),
+        });
+
+        await recordAuditLog({
+          actor: input.actor,
+          ngoProfileId: input.scope.ngoProfileId,
+          action: "CONTRIBUTION_CREATED",
+          entityType: "Contribution",
+          entityId: created._id,
+          metadata: {
+            requirementId: reqObjId.toHexString(),
+            contributionType: input.dto.contributionType,
+            quantity: input.dto.quantity,
+          },
+          requestId: input.requestId,
+          ipAddress: input.ipAddress,
+        });
+
+        return toSafeContributionDto(
+          created.toObject() as unknown as IContribution & {
+            _id: Types.ObjectId;
+          },
+          { actor: input.actor },
+          input.actor.fullName
+        );
+      } catch (err) {
+        if ((err as { code?: number })?.code === 11000) {
+          throw ApiError.conflict(
+            "This donation is already linked to a contribution",
+            ERROR_CODES.DUPLICATE_KEY
+          );
+        }
+        throw err;
+      }
+    },
+
+    async listTenantContributions(
+      actor: AuthenticatedUser,
+      scope: TenantScope,
+      pagination: ParsedPagination,
+      filters: {
+        requirementId?: string;
+        status?: ContributionStatus;
+        contributionType?: ContributionType;
+      } = {},
+      tenantContext?: AuthorizationContext["tenantContext"]
+    ): Promise<PaginatedResult<SafeContributionDto>> {
+      const filter: Record<string, unknown> = {};
+      if (filters.requirementId && isValidObjectIdString(filters.requirementId)) {
+        filter.requirementId = new Types.ObjectId(filters.requirementId);
+      }
+      if (filters.status) filter.status = filters.status;
+      if (filters.contributionType) {
+        filter.contributionType = filters.contributionType;
+      }
+
+      const scoped = withTenantFilter(scope, filter);
+      const viewerContext: AuthorizationContext = { actor, tenantContext };
+
+      const [rows, total] = await Promise.all([
+        Contribution.find(scoped)
+          .sort(pagination.sort)
+          .skip(pagination.skip)
+          .limit(pagination.limit)
+          .lean(),
+        Contribution.countDocuments(scoped),
+      ]);
+
+      return buildPaginatedResult(
+        rows.map((r) =>
+          toSafeContributionDto(
+            r as unknown as IContribution & { _id: Types.ObjectId },
+            viewerContext
+          )
+        ),
+        total,
+        pagination.page,
+        pagination.limit
+      );
+    },
+  };
+}
+
+export type DonationService = ReturnType<typeof createDonationService>;

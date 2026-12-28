@@ -1,0 +1,46 @@
+flowchart TB
+    Users["Users (NGO Admin, Donor, Volunteer, Moderator, Guest)"]
+
+    subgraph Layer1 ["Layer 1: Presentation Layer (Next.js App Router)"]
+        PublicUI["Public Routes (Landing, Campaigns, Transparency, Needs)"]
+        AuthUI["Auth Routes (Login, Register, Password Reset)"]
+        RoleDashboards["Role Dashboards (NGO, Donor, Volunteer, Moderator)"]
+        ApiClient["Shared API Client (Credentials + CSRF Header)"]
+    end
+
+    subgraph Layer2 ["Layer 2: Application Layer (Express.js Modular Monolith)"]
+        SecMW["Security Middleware (Helmet, CORS, Rate Limit, CSRF, Sanitizer)"]
+        AuthMW["Auth & RBAC Middleware (JWT Cookie Verify + Ownership)"]
+        ValMW["Validation Middleware (Zod Schemas)"]
+        Modules["Domain Modules: Auth/Users, Campaigns/Reports, Donations, Volunteers, Need-to-Action, Moderation/Consent"]
+        Services["Shared Services: AuditLogger, Notifications, Consent, ShortageCalc, RuleMatcher"]
+        ErrMW["Centralized Error Handler & Structured Logger"]
+    end
+
+    subgraph Layer3 ["Layer 3: Data Layer (MongoDB + Mongoose ODM)"]
+        CoreDB[("Core: users, ngo_profiles, volunteer_profiles, campaigns, donations")]
+        OpsDB[("Ops: volunteer_opportunities, shifts, registrations, attendance, updates, expenses, impact_reports")]
+        N2ADB[("Need-to-Action: ngo_requirements, contributions, resource_listings, requests, transfers, fulfillments")]
+        GovDB[("Governance: notifications, consent_records, audit_logs")]
+    end
+
+    FileStore["File Storage Abstraction (Local dev / Cloud object storage prod)"]
+
+    Users --> PublicUI
+    Users --> AuthUI
+    Users --> RoleDashboards
+    PublicUI --> ApiClient
+    AuthUI --> ApiClient
+    RoleDashboards --> ApiClient
+    ApiClient -->|"HTTPS JSON /api/v1/* + HttpOnly Cookies"| SecMW
+    SecMW --> AuthMW
+    AuthMW --> ValMW
+    ValMW --> Modules
+    Modules --> Services
+    Modules --> ErrMW
+    Modules --> CoreDB
+    Modules --> OpsDB
+    Modules --> N2ADB
+    Modules --> GovDB
+    Services --> GovDB
+    Modules -->|"Validated Uploads & Access Checks"| FileStore

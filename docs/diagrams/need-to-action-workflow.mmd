@@ -1,0 +1,16 @@
+flowchart TD
+    REQ["NGO publishes NGORequirement"] --> CALC["Module D: Shortage Calculator (shortage = required - fulfilled)"]
+    CALC --> FEED["GET /api/v1/shortages (Active Urgent Needs)"]
+
+    FEED --> MODA["Module A: Donor Contribution (in-kind or sandbox monetary)"]
+    FEED --> MODB["Module B: Rule-Based Volunteer Matching (0-100 explainable score)"]
+    FEED --> MODC["Module C: Resource Redistribution (Surplus, Request, Reserve, Transfer)"]
+
+    MODA --> VERIFY["Module E: Fulfillment Verification (evidence + bounds check)"]
+    MODC -->|"Transfer confirmed"| VERIFY
+
+    VERIFY --> TX["Atomic Update: fulfilled += delta, shortage -= delta"]
+    TX --> CHECK{"shortageQuantity === 0?"}
+    CHECK -- No --> PART["status = partially_fulfilled (recompute severity)"]
+    CHECK -- Yes --> DONE["status = fulfilled, severity = none (removed from active feed)"]
+    PART --> FEED
