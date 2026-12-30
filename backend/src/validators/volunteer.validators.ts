@@ -48,6 +48,10 @@ export const upsertVolunteerProfileSchema = z
   })
   .strict();
 
+export const opportunityIdParamSchema = z.object({
+  opportunityId: objectIdSchema,
+});
+
 export const ngoOpportunityParamsSchema = z.object({
   ngoId: objectIdSchema,
   opportunityId: objectIdSchema,

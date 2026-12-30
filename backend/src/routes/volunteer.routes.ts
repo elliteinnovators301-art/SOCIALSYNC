@@ -17,6 +17,7 @@ import {
   listRegistrationsQuerySchema,
   ngoOpportunityParamsSchema,
   ngoRegistrationParamsSchema,
+  opportunityIdParamSchema,
   opportunityShiftParamsSchema,
   recordAttendanceSchema,
   registerShiftSchema,
@@ -47,6 +48,16 @@ export function createVolunteerRouter(
     "/opportunities",
     validateRequest({ query: listOpportunitiesQuerySchema }),
     controller.listPublicOpportunities
+  );
+  router.get(
+    "/opportunities/:opportunityId",
+    validateRequest({ params: opportunityIdParamSchema }),
+    controller.getPublicOpportunity
+  );
+  router.get(
+    "/opportunities/:opportunityId/shifts",
+    validateRequest({ params: opportunityIdParamSchema }),
+    controller.listPublicOpportunityShifts
   );
 
   // Volunteer SELF routes

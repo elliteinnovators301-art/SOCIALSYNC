@@ -69,6 +69,38 @@ export function createVolunteerController(volunteerService: VolunteerService) {
       }
     },
 
+    async getPublicOpportunity(req: Request, res: Response, next: NextFunction): Promise<void> {
+      try {
+        const result = await volunteerService.getPublicOpportunityById(
+          String(req.params.opportunityId)
+        );
+        res.status(HTTP_STATUS.OK).json({
+          success: true,
+          message: "Volunteer opportunity retrieved",
+          requestId: req.requestId,
+          data: result,
+        });
+      } catch (err) {
+        next(err);
+      }
+    },
+
+    async listPublicOpportunityShifts(req: Request, res: Response, next: NextFunction): Promise<void> {
+      try {
+        const result = await volunteerService.listPublicOpportunityShifts(
+          String(req.params.opportunityId)
+        );
+        res.status(HTTP_STATUS.OK).json({
+          success: true,
+          message: "Volunteer opportunity shifts retrieved",
+          requestId: req.requestId,
+          data: result,
+        });
+      } catch (err) {
+        next(err);
+      }
+    },
+
     async createOpportunity(req: Request, res: Response, next: NextFunction): Promise<void> {
       try {
         const scope = toTenantScope(req.tenantContext);

@@ -133,6 +133,50 @@ export function createVolunteerService(deps: VolunteerServiceDeps = {}) {
       );
     },
 
+    async getPublicOpportunityById(opportunityId: string) {
+      const oppObjId = parseId(opportunityId, "opportunityId");
+      const opportunity = await VolunteerOpportunity.findOne({
+        _id: oppObjId,
+        status: "OPEN",
+      }).lean();
+      if (!opportunity) {
+        throw ApiError.notFound("Open volunteer opportunity not found");
+      }
+
+      const shifts = await VolunteerShift.find({
+        opportunityId: oppObjId,
+        ngoProfileId: opportunity.ngoProfileId,
+        status: "SCHEDULED",
+      })
+        .sort({ startTime: 1 })
+        .lean();
+
+      return { opportunity, shifts };
+    },
+
+    async listPublicOpportunityShifts(opportunityId: string) {
+      const oppObjId = parseId(opportunityId, "opportunityId");
+      const opportunity = await VolunteerOpportunity.findOne({
+        _id: oppObjId,
+        status: "OPEN",
+      })
+        .select("_id ngoProfileId")
+        .lean();
+      if (!opportunity) {
+        throw ApiError.notFound("Open volunteer opportunity not found");
+      }
+
+      const shifts = await VolunteerShift.find({
+        opportunityId: oppObjId,
+        ngoProfileId: opportunity.ngoProfileId,
+        status: "SCHEDULED",
+      })
+        .sort({ startTime: 1 })
+        .lean();
+
+      return { items: shifts };
+    },
+
     async createOpportunity(input: {
       actor: AuthenticatedUser;
       scope: TenantScope;
