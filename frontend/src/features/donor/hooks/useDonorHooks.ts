@@ -1,7 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
-import { donorApi } from "../services/donor.api";
+import { useCallback, useRef } from "react";
 
 function generateUuid(): string {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
@@ -47,29 +46,4 @@ export function useIdempotencyKey() {
   }, []);
 
   return { getKey, resetKey };
-}
-
-/** Fetches the authenticated donor's unread notification count cleanly (non-blocking). */
-export function useUnreadNotificationCount(enabled = true) {
-  const [unreadCount, setUnreadCount] = useState<number>(0);
-
-  useEffect(() => {
-    if (!enabled) return;
-    let active = true;
-    donorApi
-      .getUnreadNotificationCount()
-      .then((res) => {
-        if (active && typeof res.data?.unreadCount === "number") {
-          setUnreadCount(res.data.unreadCount);
-        }
-      })
-      .catch(() => {
-        // Non-blocking indicator: fail silently without disrupting workspace.
-      });
-    return () => {
-      active = false;
-    };
-  }, [enabled]);
-
-  return unreadCount;
 }

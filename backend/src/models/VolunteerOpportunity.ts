@@ -2,7 +2,9 @@ import mongoose, { Schema, Types, model, type Model } from "mongoose";
 import {
   COLLECTION_NAMES,
   OPPORTUNITY_STATUSES,
+  VOLUNTEER_REGISTRATION_MODES,
   type OpportunityStatus,
+  type VolunteerRegistrationMode,
 } from "../constants/enums";
 
 export interface IOpportunityLocation {
@@ -22,6 +24,7 @@ export interface IVolunteerOpportunity {
   location: IOpportunityLocation;
   requiredVolunteers: number;
   status: OpportunityStatus;
+  registrationMode?: VolunteerRegistrationMode;
   createdAt?: Date;
   updatedAt?: Date;
 }
@@ -87,6 +90,11 @@ const volunteerOpportunitySchema = new Schema<IVolunteerOpportunity>(
       required: true,
       enum: OPPORTUNITY_STATUSES,
       default: "OPEN",
+    },
+    registrationMode: {
+      type: String,
+      enum: VOLUNTEER_REGISTRATION_MODES,
+      default: "INSTANT_CONFIRMATION",
     },
   },
   {

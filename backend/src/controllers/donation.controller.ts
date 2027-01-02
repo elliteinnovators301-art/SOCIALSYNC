@@ -13,6 +13,7 @@ import type {
   CreateContributionDto,
   CreateSandboxDonationDto,
   ReverseDonationDto,
+  UpdateContributionStatusDto,
 } from "../validators/donation.validators";
 
 export function createDonationController(donationService: DonationService) {
@@ -254,6 +255,25 @@ export function createDonationController(donationService: DonationService) {
       }
     },
 
+    async listEligibleDonationOptions(
+      req: Request,
+      res: Response,
+      next: NextFunction
+    ): Promise<void> {
+      try {
+        const scope = toTenantScope(req.tenantContext);
+        const items = await donationService.listEligibleDonationOptions(scope);
+        res.status(HTTP_STATUS.OK).json({
+          success: true,
+          message: "Eligible sandbox donation options retrieved",
+          requestId: req.requestId,
+          data: { items },
+        });
+      } catch (err) {
+        next(err);
+      }
+    },
+
     async createContribution(
       req: Request,
       res: Response,
@@ -317,6 +337,32 @@ export function createDonationController(donationService: DonationService) {
           message: "NGO contributions retrieved",
           requestId: req.requestId,
           data: result,
+        });
+      } catch (err) {
+        next(err);
+      }
+    },
+
+    async updateContributionStatus(
+      req: Request,
+      res: Response,
+      next: NextFunction
+    ): Promise<void> {
+      try {
+        const scope = toTenantScope(req.tenantContext);
+        const contribution = await donationService.updateContributionStatus({
+          actor: req.user!,
+          scope,
+          contributionId: String(req.params.contributionId),
+          dto: req.body as UpdateContributionStatusDto,
+          requestId: req.requestId,
+          ipAddress: req.ip,
+        });
+        res.status(HTTP_STATUS.OK).json({
+          success: true,
+          message: "Contribution status updated",
+          requestId: req.requestId,
+          data: { contribution },
         });
       } catch (err) {
         next(err);

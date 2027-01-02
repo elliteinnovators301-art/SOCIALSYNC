@@ -23,7 +23,42 @@ const devOutboxQuerySchema = z.object({
     .email("Valid email query parameter is required")
     .transform((v) => v.toLowerCase()),
   purpose: z.enum(DEV_OUTBOX_PURPOSES),
+  invitationId: z
+    .string()
+    .trim()
+    .min(1)
+    .max(64)
+    .regex(/^[A-Za-z0-9_-]+$/, "Invalid invitationId format")
+    .optional(),
 });
+
+function serializeEntry(entry: {
+  purpose: DevOutboxPurpose;
+  to: string;
+  token: string;
+  actionUrl: string;
+  expiresAt: Date;
+  createdAt: Date;
+  ngoName?: string;
+  role?: string;
+  invitationId?: string;
+  tokenVersion?: number;
+}) {
+  return {
+    purpose: entry.purpose,
+    to: entry.to,
+    token: entry.token,
+    actionUrl: entry.actionUrl,
+    expiresAt: entry.expiresAt,
+    createdAt: entry.createdAt,
+    ...(entry.ngoName ? { ngoName: entry.ngoName } : {}),
+    ...(entry.role ? { role: entry.role } : {}),
+    ...(entry.invitationId ? { invitationId: entry.invitationId } : {}),
+    ...(entry.tokenVersion !== undefined
+      ? { tokenVersion: entry.tokenVersion }
+      : {}),
+  };
+}
 
 /**
  * Checks direct TCP socket remoteAddress ONLY.
@@ -77,7 +112,7 @@ export function createDevOutboxRouter(
       if (!parsed.success) {
         next(
           ApiError.badRequest(
-            "Valid email and supported purpose (email_verification or password_reset) are required",
+            "Valid email and supported purpose (email_verification, password_reset, or ngo_invitation) are required",
             ERROR_CODES.VALIDATION_ERROR,
             parsed.error.issues.map((issue) => ({
               field: ["query", ...issue.path.map(String)].join("."),
@@ -88,10 +123,40 @@ export function createDevOutboxRouter(
         return;
       }
 
-      const { email, purpose } = parsed.data as {
+      const { email, purpose, invitationId } = parsed.data as {
         email: string;
         purpose: DevOutboxPurpose;
+        invitationId?: string;
       };
+
+      if (invitationId) {
+        if (purpose !== "ngo_invitation") {
+          next(
+            ApiError.badRequest(
+              "invitationId filter is only supported for purpose=ngo_invitation",
+              ERROR_CODES.VALIDATION_ERROR
+            )
+          );
+          return;
+        }
+        const exact = options.outbox.getByInvitationId(invitationId, email);
+        if (!exact) {
+          next(
+            ApiError.notFound(
+              "No unexpired development email token found for the specified recipient and invitationId"
+            )
+          );
+          return;
+        }
+        res.status(HTTP_STATUS.OK).json({
+          success: true,
+          message: "Development email outbox entry retrieved",
+          requestId: req.requestId,
+          data: serializeEntry(exact),
+        });
+        return;
+      }
+
       const entry = options.outbox.getLatest(email, purpose);
       if (!entry) {
         next(
@@ -102,17 +167,20 @@ export function createDevOutboxRouter(
         return;
       }
 
+      const allInvitations =
+        purpose === "ngo_invitation"
+          ? options.outbox.listForRecipient(email, "ngo_invitation")
+          : undefined;
+
       res.status(HTTP_STATUS.OK).json({
         success: true,
         message: "Development email outbox entry retrieved",
         requestId: req.requestId,
         data: {
-          purpose: entry.purpose,
-          to: entry.to,
-          token: entry.token,
-          actionUrl: entry.actionUrl,
-          expiresAt: entry.expiresAt,
-          createdAt: entry.createdAt,
+          ...serializeEntry(entry),
+          ...(allInvitations
+            ? { entries: allInvitations.map(serializeEntry) }
+            : {}),
         },
       });
     }

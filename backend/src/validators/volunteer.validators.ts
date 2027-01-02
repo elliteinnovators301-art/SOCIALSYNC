@@ -3,6 +3,7 @@ import {
   ATTENDANCE_STATUSES,
   OPPORTUNITY_STATUSES,
   REGISTRATION_STATUSES,
+  VOLUNTEER_REGISTRATION_MODES,
 } from "../constants/enums";
 import { paginationQuerySchema } from "../utils/pagination";
 import { isValidObjectIdString } from "../utils/tenantQuery";
@@ -88,6 +89,9 @@ export const createOpportunitySchema = z
       .strict(),
     requiredVolunteers: z.number().int().positive().max(100_000),
     status: z.enum(OPPORTUNITY_STATUSES).default("OPEN"),
+    registrationMode: z
+      .enum(VOLUNTEER_REGISTRATION_MODES)
+      .default("INSTANT_CONFIRMATION"),
   })
   .strict();
 
@@ -98,6 +102,7 @@ export const updateOpportunitySchema = z
     requiredSkills: z.array(z.string().trim().min(1).max(60)).max(30).optional(),
     requiredVolunteers: z.number().int().positive().max(100_000).optional(),
     status: z.enum(OPPORTUNITY_STATUSES).optional(),
+    registrationMode: z.enum(VOLUNTEER_REGISTRATION_MODES).optional(),
   })
   .strict()
   .refine((data) => Object.keys(data).length > 0, {
@@ -119,9 +124,7 @@ export const createShiftSchema = z
   });
 
 export const registerShiftSchema = z
-  .object({
-    initialStatus: z.enum(["PENDING", "APPROVED"]).default("APPROVED"),
-  })
+  .object({})
   .strict()
   .optional();
 

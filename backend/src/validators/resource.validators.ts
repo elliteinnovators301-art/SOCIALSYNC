@@ -206,6 +206,12 @@ export const listModerationFulfillmentsQuerySchema =
     ngoProfileId: objectIdSchema.optional(),
   });
 
+export const listTenantFulfillmentsQuerySchema =
+  paginationQuerySchema.extend({
+    verificationStatus: z.enum(FULFILLMENT_VERIFICATION_STATUSES).optional(),
+    requirementId: objectIdSchema.optional(),
+  });
+
 export type CreateRequirementDto = z.infer<typeof createRequirementSchema>;
 export type UpdateRequirementDto = z.infer<typeof updateRequirementSchema>;
 export type CreateResourceListingDto = z.infer<

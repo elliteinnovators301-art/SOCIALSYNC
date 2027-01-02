@@ -1,4 +1,8 @@
-import type { PaginatedResult } from "@/types/public.types";
+import type {
+  PaginatedResult,
+  VolunteerRegistrationMode,
+} from "@/types/public.types";
+export type { VolunteerRegistrationMode };
 
 export type OpportunityStatus = "DRAFT" | "OPEN" | "CLOSED" | "CANCELLED";
 export type ShiftStatus = "SCHEDULED" | "IN_PROGRESS" | "COMPLETED" | "CANCELLED";
@@ -70,6 +74,7 @@ export interface VolunteerOpportunityDto {
   location: OpportunityLocationDto;
   requiredVolunteers: number;
   status: OpportunityStatus;
+  registrationMode?: VolunteerRegistrationMode;
   createdAt?: string;
   updatedAt?: string;
 }
@@ -101,6 +106,8 @@ export interface VolunteerRegistrationDto {
   approvedAt?: string;
   cancelReason?: string;
   cancelledAt?: string;
+  opportunityTitle?: string;
+  shiftTitle?: string;
   createdAt?: string;
   updatedAt?: string;
 }
@@ -118,6 +125,8 @@ export interface VolunteerAttendanceDto {
   verifiedBy: string;
   verifiedAt: string;
   notes?: string;
+  shiftTitle?: string;
+  opportunityTitle?: string;
 }
 
 export type VolunteerOpportunitiesPage = PaginatedResult<VolunteerOpportunityDto>;

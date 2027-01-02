@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import { Writable } from "node:stream";
 import mongoose from "mongoose";
 import pino from "pino";
@@ -19,7 +20,7 @@ import { runInTransaction } from "../../src/utils/transaction";
 
 const RUN_LIVE_MONGO = process.env.RUN_MONGO_INTEGRATION === "true";
 const BASE_URI = "mongodb://127.0.0.1:27017";
-const TMP_DB = `socialsync_p44b_it_${Date.now()}`;
+const TMP_DB = `socialsync_p44b_it_${Date.now()}_${crypto.randomBytes(3).toString("hex")}`;
 
 function asActor(user: {
   _id: { toString(): string };
@@ -82,6 +83,7 @@ async function makeNgo(adminUserId: unknown, regNo: string, name: string) {
 describe.skipIf(!RUN_LIVE_MONGO)(
   "Phase 4.4B Hardening — Live MongoDB rs0 Integration & Concurrency",
   () => {
+    let dbVerifiedFresh = false;
     beforeAll(async () => {
       await mongoose.connect(`${BASE_URI}/${TMP_DB}?replicaSet=rs0`, {
         autoCreate: false,
@@ -94,6 +96,7 @@ describe.skipIf(!RUN_LIVE_MONGO)(
       if (dbs.databases.some((d) => d.name === TMP_DB)) {
         throw new Error(`Refusing to touch pre-existing database ${TMP_DB}`);
       }
+      dbVerifiedFresh = true;
 
       if (ALL_MODELS.length !== 23) {
         throw new Error(`Expected 23 registered models, got ${ALL_MODELS.length}`);
@@ -102,14 +105,20 @@ describe.skipIf(!RUN_LIVE_MONGO)(
         await M.createCollection();
         await M.createIndexes();
       }
-    });
+    }, 30_000);
 
     afterAll(async () => {
-      if (mongoose.connection.readyState === 1) {
+      if (
+        dbVerifiedFresh &&
+        mongoose.connection.readyState === 1 &&
+        mongoose.connection.name === TMP_DB
+      ) {
         await mongoose.connection.dropDatabase();
+      }
+      if (mongoose.connection.readyState !== 0) {
         await mongoose.disconnect();
       }
-    });
+    }, 30_000);
 
     function createCapturingEmailService() {
       const captured: Array<{ to: string; rawToken: string }> = [];

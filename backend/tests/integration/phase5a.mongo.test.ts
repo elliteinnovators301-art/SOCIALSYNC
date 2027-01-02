@@ -124,10 +124,11 @@ describe.skipIf(!RUN_LIVE)(
         )
       );
 
-      for (const res of concurrentResults) {
-        expect(res.status).toBe(200);
-        expect(res.body.data.verification.verificationStatus).toBe("VERIFIED");
-      }
+      const winners = concurrentResults.filter((r) => r.status === 200);
+      const conflicts = concurrentResults.filter((r) => r.status === 409);
+      expect(winners).toHaveLength(1);
+      expect(conflicts).toHaveLength(4);
+      expect(winners[0].body.data.verification.verificationStatus).toBe("VERIFIED");
 
       const ngoNotifs = await Notification.find({
         relatedEntityType: "NGOProfile",
@@ -144,13 +145,9 @@ describe.skipIf(!RUN_LIVE)(
         entityId: new mongoose.Types.ObjectId(ngoId),
         action: "NGO_VERIFICATION_VERIFIED",
       }).lean();
-      expect(ngoAudits).toHaveLength(5);
-      expect(
-        ngoAudits.filter((a) => a.metadata?.previousStatus === "PENDING")
-      ).toHaveLength(1);
-      expect(
-        ngoAudits.filter((a) => a.metadata?.previousStatus === "VERIFIED")
-      ).toHaveLength(4);
+      expect(ngoAudits).toHaveLength(1);
+      expect(ngoAudits[0].metadata?.previousStatus).toBe("PENDING");
+      expect(ngoAudits[0].metadata?.newStatus).toBe("VERIFIED");
 
       // 2. Campaign moderation notification & failure isolation
       const campRes = await request(app)

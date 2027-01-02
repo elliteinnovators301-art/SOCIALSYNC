@@ -1,6 +1,8 @@
 import mongoose, { Types, type ClientSession } from "mongoose";
 import type {
   FulfillmentVerificationStatus,
+  NgoMembershipRole,
+  NotificationType,
   RequirementStatus,
   ResourceCategory,
   ResourceListingStatus,
@@ -9,8 +11,10 @@ import type {
   UrgencyLevel,
 } from "../constants/enums";
 import { ERROR_CODES, HTTP_STATUS } from "../constants/httpStatus";
+import { logger } from "../lib/logger";
 import { Campaign } from "../models/Campaign";
 import { Contribution } from "../models/Contribution";
+import { NGOMembership } from "../models/NGOMembership";
 import { NGOProfile } from "../models/NGOProfile";
 import { NGORequirement } from "../models/NGORequirement";
 import { RequirementFulfillment } from "../models/RequirementFulfillment";
@@ -37,6 +41,7 @@ import { runInTransaction } from "../utils/transaction";
 import { recordAuditLog } from "./audit.service";
 import { evaluateSeparationOfDuties } from "./authorization.service";
 import {
+  buildNotificationDedupeKey,
   defaultNotificationService,
   type NotificationService,
 } from "./notification.service";
@@ -76,10 +81,82 @@ function deriveListingStatus(
   return "ALLOCATED";
 }
 
+const RESOURCE_STAFF_ROLES: readonly NgoMembershipRole[] = [
+  "NGO_OWNER",
+  "NGO_ADMIN",
+  "COORDINATOR",
+];
+
+const URGENCY_RANK: Readonly<Record<UrgencyLevel, number>> = {
+  LOW: 1,
+  MEDIUM: 2,
+  HIGH: 3,
+  CRITICAL: 4,
+};
+
+const SHORTAGE_ALERT_URGENCIES = new Set<UrgencyLevel>(["HIGH", "CRITICAL"]);
+
+function safeNotificationLabel(value: string | undefined, fallback: string): string {
+  const trimmed = (value ?? "").trim();
+  return (trimmed || fallback).slice(0, 80);
+}
+
+async function notifyEligibleResourceStaff(input: {
+  notificationService: Pick<NotificationService, "emitBulkNotificationsSafe">;
+  ngoProfileId: Types.ObjectId;
+  type: NotificationType;
+  title: string;
+  message: string;
+  relatedEntityType: string;
+  relatedEntityId: Types.ObjectId;
+  dedupeParts: ReadonlyArray<string | number>;
+  excludeUserId?: string;
+}): Promise<void> {
+  try {
+    const staff = await NGOMembership.find({
+      ngoProfileId: input.ngoProfileId,
+      role: { $in: RESOURCE_STAFF_ROLES },
+      status: "ACTIVE",
+    })
+      .select("userId")
+      .lean();
+
+    const recipientIds = staff
+      .map((member) => member.userId.toString())
+      .filter((id) => !input.excludeUserId || id !== input.excludeUserId);
+
+    if (recipientIds.length === 0) return;
+
+    await input.notificationService.emitBulkNotificationsSafe(
+      recipientIds.map((recipientUserId) => ({
+        recipientUserId,
+        type: input.type,
+        title: input.title,
+        message: input.message,
+        relatedEntityType: input.relatedEntityType,
+        relatedEntityId: input.relatedEntityId.toString(),
+        dedupeKey: buildNotificationDedupeKey(...input.dedupeParts, recipientUserId),
+      }))
+    );
+  } catch (err) {
+    logger.warn(
+      {
+        ngoProfileId: input.ngoProfileId.toHexString(),
+        type: input.type,
+        errName: err instanceof Error ? err.name : "NotificationLookupError",
+      },
+      "Post-commit resource staff notification lookup failed"
+    );
+  }
+}
+
 export interface ResourceServiceDeps {
   startSession?: () => Promise<ClientSession>;
   now?: () => Date;
-  notificationService?: Pick<NotificationService, "emitNotificationSafe">;
+  notificationService?: Pick<
+    NotificationService,
+    "emitNotificationSafe" | "emitBulkNotificationsSafe"
+  >;
 }
 
 export function createResourceService(deps: ResourceServiceDeps = {}) {
@@ -102,6 +179,7 @@ export function createResourceService(deps: ResourceServiceDeps = {}) {
     ) {
       const query: Record<string, unknown> = {
         status: { $in: ["OPEN", "PARTIALLY_FULFILLED"] },
+        shortageQuantity: { $gt: 0 },
       };
       if (filters.category) query.category = filters.category;
       if (filters.urgency) query.urgency = filters.urgency;
@@ -109,12 +187,36 @@ export function createResourceService(deps: ResourceServiceDeps = {}) {
         query["location.city"] = new RegExp(`^${escapeRegex(filters.city)}$`, "i");
       }
 
+      const urgencyDir = (pagination.sort as Record<string, 1 | -1>).urgency;
       const [rows, total] = await Promise.all([
-        NGORequirement.find(query)
-          .sort(pagination.sort)
-          .skip(pagination.skip)
-          .limit(pagination.limit)
-          .lean(),
+        urgencyDir
+          ? NGORequirement.aggregate([
+              { $match: query },
+              {
+                $addFields: {
+                  _urgencyRank: {
+                    $switch: {
+                      branches: [
+                        { case: { $eq: ["$urgency", "CRITICAL"] }, then: 4 },
+                        { case: { $eq: ["$urgency", "HIGH"] }, then: 3 },
+                        { case: { $eq: ["$urgency", "MEDIUM"] }, then: 2 },
+                        { case: { $eq: ["$urgency", "LOW"] }, then: 1 },
+                      ],
+                      default: 0,
+                    },
+                  },
+                },
+              },
+              { $sort: { _urgencyRank: urgencyDir, shortageQuantity: -1, _id: 1 } },
+              { $skip: pagination.skip },
+              { $limit: pagination.limit },
+              { $project: { _urgencyRank: 0 } },
+            ])
+          : NGORequirement.find(query)
+              .sort(pagination.sort)
+              .skip(pagination.skip)
+              .limit(pagination.limit)
+              .lean(),
         NGORequirement.countDocuments(query),
       ]);
 
@@ -235,6 +337,24 @@ export function createResourceService(deps: ResourceServiceDeps = {}) {
         ipAddress: input.ipAddress,
       });
 
+      if (
+        SHORTAGE_ALERT_URGENCIES.has(created.urgency) &&
+        created.shortageQuantity > 0 &&
+        (created.status === "OPEN" || created.status === "PARTIALLY_FULFILLED")
+      ) {
+        const label = safeNotificationLabel(created.resourceName, "resource");
+        await notifyEligibleResourceStaff({
+          notificationService,
+          ngoProfileId: input.scope.ngoProfileId,
+          type: "REQUIREMENT_SHORTAGE",
+          title: `${created.urgency} shortage: ${label}`.slice(0, 120),
+          message: `A ${created.urgency} requirement for "${label}" has a shortage of ${created.shortageQuantity} ${created.unit}.`,
+          relatedEntityType: "NGORequirement",
+          relatedEntityId: created._id,
+          dedupeParts: ["requirement_shortage", created._id.toString(), created.urgency, "open"],
+        });
+      }
+
       return created.toObject();
     },
 
@@ -259,6 +379,26 @@ export function createResourceService(deps: ResourceServiceDeps = {}) {
       return buildPaginatedResult(rows, total, pagination.page, pagination.limit);
     },
 
+    async listEligibleRequirementOptions(scope: TenantScope) {
+      const scoped = withTenantFilter(scope, {
+        status: { $in: ["OPEN", "PARTIALLY_FULFILLED"] },
+      });
+
+      const rows = await NGORequirement.find(scoped)
+        .select("_id resourceName unit status shortageQuantity")
+        .sort({ shortageQuantity: -1, resourceName: 1 })
+        .limit(200)
+        .lean();
+
+      return rows.map((r) => ({
+        _id: r._id.toString(),
+        resourceName: r.resourceName,
+        unit: r.unit,
+        status: r.status,
+        shortageQuantity: r.shortageQuantity,
+      }));
+    },
+
     async updateRequirement(input: {
       actor: AuthenticatedUser;
       scope: TenantScope;
@@ -277,6 +417,19 @@ export function createResourceService(deps: ResourceServiceDeps = {}) {
           .lean();
         if (!current) {
           throw ApiError.notFound("NGO requirement not found");
+        }
+
+        if (
+          input.dto.status &&
+          current.status !== input.dto.status &&
+          (current.status === "FULFILLED" ||
+            current.status === "CANCELLED" ||
+            current.status === "EXPIRED")
+        ) {
+          throw ApiError.conflict(
+            `Cannot transition requirement from ${current.status} to ${input.dto.status}`,
+            ERROR_CODES.CONFLICT
+          );
         }
 
         const nextRequired =
@@ -299,6 +452,7 @@ export function createResourceService(deps: ResourceServiceDeps = {}) {
         const updated = await NGORequirement.findOneAndUpdate(
           withTenantFilter(input.scope, {
             _id: id,
+            status: current.status,
             requiredQuantity: current.requiredQuantity,
             onHandQuantity: current.onHandQuantity,
             fulfilledQuantity: current.fulfilledQuantity,
@@ -336,10 +490,46 @@ export function createResourceService(deps: ResourceServiceDeps = {}) {
           session,
         });
 
-        return updated;
+        return { previous: current, updated };
       });
 
-      return tx.value;
+      const { previous, updated } = tx.value;
+      const isShortageActive =
+        updated.shortageQuantity > 0 &&
+        (updated.status === "OPEN" || updated.status === "PARTIALLY_FULFILLED") &&
+        SHORTAGE_ALERT_URGENCIES.has(updated.urgency);
+      const shortageReopened = isShortageActive && previous.shortageQuantity === 0;
+      const urgencyEscalated =
+        isShortageActive &&
+        URGENCY_RANK[updated.urgency] > URGENCY_RANK[previous.urgency];
+
+      if (shortageReopened || urgencyEscalated) {
+        const label = safeNotificationLabel(updated.resourceName, "resource");
+        const eventTag = shortageReopened ? "reopened" : "escalated";
+        const dedupeParts: Array<string | number> = shortageReopened
+          ? [
+              "requirement_shortage",
+              updated._id.toString(),
+              updated.urgency,
+              eventTag,
+              updated.shortageQuantity,
+            ]
+          : ["requirement_shortage", updated._id.toString(), updated.urgency, eventTag];
+        await notifyEligibleResourceStaff({
+          notificationService,
+          ngoProfileId: input.scope.ngoProfileId,
+          type: "REQUIREMENT_SHORTAGE",
+          title: `${updated.urgency} shortage: ${label}`.slice(0, 120),
+          message: shortageReopened
+            ? `A ${updated.urgency} shortage of ${updated.shortageQuantity} ${updated.unit} opened for "${label}".`
+            : `Requirement "${label}" escalated to ${updated.urgency} with a shortage of ${updated.shortageQuantity} ${updated.unit}.`,
+          relatedEntityType: "NGORequirement",
+          relatedEntityId: updated._id,
+          dedupeParts,
+        });
+      }
+
+      return updated;
     },
 
     // --- ResourceListing ---
@@ -348,23 +538,64 @@ export function createResourceService(deps: ResourceServiceDeps = {}) {
       pagination: ParsedPagination,
       filters: { category?: ResourceCategory; city?: string } = {}
     ) {
-      const query: Record<string, unknown> = {
+      const match: Record<string, unknown> = {
         status: { $in: ["AVAILABLE", "PARTIALLY_ALLOCATED"] },
         availableQuantity: { $gt: 0 },
       };
-      if (filters.category) query.category = filters.category;
+      if (filters.category) match.category = filters.category;
       if (filters.city) {
-        query["location.city"] = new RegExp(`^${escapeRegex(filters.city)}$`, "i");
+        match["location.city"] = new RegExp(`^${escapeRegex(filters.city)}$`, "i");
       }
 
-      const [rows, total] = await Promise.all([
-        ResourceListing.find(query)
-          .sort(pagination.sort)
-          .skip(pagination.skip)
-          .limit(pagination.limit)
-          .lean(),
-        ResourceListing.countDocuments(query),
+      const [result] = await ResourceListing.aggregate([
+        { $match: match },
+        {
+          $lookup: {
+            from: NGOProfile.collection.name,
+            let: { ngoId: "$ngoProfileId" },
+            pipeline: [
+              {
+                $match: {
+                  $expr: { $eq: ["$_id", "$$ngoId"] },
+                  isDeleted: false,
+                  verificationStatus: "VERIFIED",
+                },
+              },
+              {
+                $project: {
+                  organizationName: 1,
+                  verificationStatus: 1,
+                },
+              },
+            ],
+            as: "_ownerNgo",
+          },
+        },
+        { $unwind: "$_ownerNgo" },
+        {
+          $addFields: {
+            ngo: {
+              id: { $toString: "$_ownerNgo._id" },
+              organizationName: "$_ownerNgo.organizationName",
+              verificationStatus: "$_ownerNgo.verificationStatus",
+            },
+          },
+        },
+        { $project: { _ownerNgo: 0 } },
+        {
+          $facet: {
+            rows: [
+              { $sort: pagination.sort },
+              { $skip: pagination.skip },
+              { $limit: pagination.limit },
+            ],
+            meta: [{ $count: "total" }],
+          },
+        },
       ]);
+
+      const rows = (result?.rows ?? []) as Array<Record<string, unknown>>;
+      const total = Number(result?.meta?.[0]?.total ?? 0);
       return buildPaginatedResult(rows, total, pagination.page, pagination.limit);
     },
 
@@ -483,6 +714,24 @@ export function createResourceService(deps: ResourceServiceDeps = {}) {
             ERROR_CODES.CONFLICT
           );
         }
+
+        await recordAuditLog({
+          actor: input.actor,
+          ngoProfileId: input.scope.ngoProfileId,
+          action: "RESOURCE_LISTING_UPDATED",
+          entityType: "ResourceListing",
+          entityId: id,
+          metadata: {
+            previousTotalQuantity: current.totalQuantity,
+            nextTotalQuantity: updated.totalQuantity,
+            previousStatus: current.status,
+            nextStatus: updated.status,
+          },
+          requestId: input.requestId,
+          ipAddress: input.ipAddress,
+          session,
+        });
+
         return updated;
       });
 
@@ -517,6 +766,17 @@ export function createResourceService(deps: ResourceServiceDeps = {}) {
           "An NGO cannot request its own surplus resource listing",
           ERROR_CODES.VALIDATION_ERROR
         );
+      }
+
+      const ownerNgo = await NGOProfile.findOne({
+        _id: listing.ngoProfileId,
+        isDeleted: false,
+        verificationStatus: "VERIFIED",
+      })
+        .select("_id")
+        .lean();
+      if (!ownerNgo) {
+        throw ApiError.notFound("Available resource listing not found");
       }
 
       if (input.dto.requestedQuantity > listing.availableQuantity) {
@@ -576,6 +836,19 @@ export function createResourceService(deps: ResourceServiceDeps = {}) {
         ipAddress: input.ipAddress,
       });
 
+      const label = safeNotificationLabel(listing.resourceName, "resource");
+      await notifyEligibleResourceStaff({
+        notificationService,
+        ngoProfileId: listing.ngoProfileId,
+        type: "RESOURCE_REQUEST",
+        title: "New resource request received",
+        message: `A partner NGO requested ${input.dto.requestedQuantity} ${listing.unit} of "${label}".`,
+        relatedEntityType: "ResourceRequest",
+        relatedEntityId: created._id,
+        dedupeParts: ["resource_request", created._id.toString(), "created"],
+        excludeUserId: input.actor.id,
+      });
+
       return created.toObject();
     },
 
@@ -601,7 +874,79 @@ export function createResourceService(deps: ResourceServiceDeps = {}) {
           .lean(),
         ResourceRequest.countDocuments(dualFilter),
       ]);
-      return buildPaginatedResult(rows, total, pagination.page, pagination.limit);
+
+      // Batched display-name enrichment (zero N+1 queries; neutral fallbacks on UI)
+      const listingIds = Array.from(
+        new Set(rows.map((r) => r.resourceListingId.toString()))
+      );
+      const ngoIds = Array.from(
+        new Set(
+          rows.flatMap((r) => [
+            r.ownerNgoProfileId.toString(),
+            r.requestingNgoProfileId.toString(),
+          ])
+        )
+      );
+      const reqIds = Array.from(
+        new Set(
+          rows
+            .map((r) => r.linkedRequirementId?.toString())
+            .filter((v): v is string => Boolean(v))
+        )
+      );
+
+      const [listings, ngos, requirements] = await Promise.all([
+        listingIds.length > 0
+          ? ResourceListing.find({ _id: { $in: listingIds } })
+              .select("resourceName unit")
+              .lean()
+          : [],
+        ngoIds.length > 0
+          ? NGOProfile.find({ _id: { $in: ngoIds }, isDeleted: false })
+              .select("organizationName")
+              .lean()
+          : [],
+        reqIds.length > 0
+          ? NGORequirement.find({ _id: { $in: reqIds } })
+              .select("resourceName")
+              .lean()
+          : [],
+      ]);
+
+      const listingMap = new Map(listings.map((l) => [l._id.toString(), l]));
+      const ngoMap = new Map(
+        ngos.map((n) => [n._id.toString(), n.organizationName])
+      );
+      const reqMap = new Map(
+        requirements.map((r) => [r._id.toString(), r.resourceName])
+      );
+
+      const enriched = rows.map((row) => {
+        const listing = listingMap.get(row.resourceListingId.toString());
+        const ownerNgoName = ngoMap.get(row.ownerNgoProfileId.toString());
+        const requestingNgoName = ngoMap.get(
+          row.requestingNgoProfileId.toString()
+        );
+        const linkedRequirementName = row.linkedRequirementId
+          ? reqMap.get(row.linkedRequirementId.toString())
+          : undefined;
+        return {
+          ...row,
+          ...(listing
+            ? { resourceName: listing.resourceName, unit: listing.unit }
+            : {}),
+          ...(ownerNgoName ? { ownerNgoName } : {}),
+          ...(requestingNgoName ? { requestingNgoName } : {}),
+          ...(linkedRequirementName ? { linkedRequirementName } : {}),
+        };
+      });
+
+      return buildPaginatedResult(
+        enriched,
+        total,
+        pagination.page,
+        pagination.limit
+      );
     },
 
     /**
@@ -780,6 +1125,25 @@ export function createResourceService(deps: ResourceServiceDeps = {}) {
         return { request: approved, transfer: transfer.toObject() };
       });
 
+      const decided = tx.value.request;
+      const decisionLabel = input.dto.decision.toLowerCase();
+      await notifyEligibleResourceStaff({
+        notificationService,
+        ngoProfileId: decided.requestingNgoProfileId,
+        type: "RESOURCE_REQUEST",
+        title: `Resource request ${decisionLabel}`,
+        message: `Your resource request for ${decided.requestedQuantity} unit(s) was ${input.dto.decision}.`,
+        relatedEntityType: "ResourceRequest",
+        relatedEntityId: decided._id,
+        dedupeParts: [
+          "resource_request",
+          decided._id.toString(),
+          "decided",
+          input.dto.decision,
+        ],
+        excludeUserId: input.actor.id,
+      });
+
       return tx.value;
     },
 
@@ -830,6 +1194,18 @@ export function createResourceService(deps: ResourceServiceDeps = {}) {
         ipAddress: input.ipAddress,
       });
 
+      await notifyEligibleResourceStaff({
+        notificationService,
+        ngoProfileId: updated.ownerNgoProfileId,
+        type: "RESOURCE_REQUEST",
+        title: "Resource request cancelled",
+        message: `A pending request for ${updated.requestedQuantity} unit(s) was cancelled by the requesting NGO.`,
+        relatedEntityType: "ResourceRequest",
+        relatedEntityId: updated._id,
+        dedupeParts: ["resource_request", updated._id.toString(), "cancelled"],
+        excludeUserId: input.actor.id,
+      });
+
       return updated;
     },
 
@@ -857,7 +1233,79 @@ export function createResourceService(deps: ResourceServiceDeps = {}) {
           .lean(),
         ResourceTransfer.countDocuments(dualFilter),
       ]);
-      return buildPaginatedResult(rows, total, pagination.page, pagination.limit);
+
+      // Batched display-name enrichment (zero N+1 queries; neutral fallbacks on UI)
+      const listingIds = Array.from(
+        new Set(rows.map((r) => r.resourceListingId.toString()))
+      );
+      const ngoIds = Array.from(
+        new Set(
+          rows.flatMap((r) => [
+            r.sourceNgoProfileId.toString(),
+            r.receivingNgoProfileId.toString(),
+          ])
+        )
+      );
+      const reqIds = Array.from(
+        new Set(
+          rows
+            .map((r) => r.linkedRequirementId?.toString())
+            .filter((v): v is string => Boolean(v))
+        )
+      );
+
+      const [listings, ngos, requirements] = await Promise.all([
+        listingIds.length > 0
+          ? ResourceListing.find({ _id: { $in: listingIds } })
+              .select("resourceName")
+              .lean()
+          : [],
+        ngoIds.length > 0
+          ? NGOProfile.find({ _id: { $in: ngoIds }, isDeleted: false })
+              .select("organizationName")
+              .lean()
+          : [],
+        reqIds.length > 0
+          ? NGORequirement.find({ _id: { $in: reqIds } })
+              .select("resourceName")
+              .lean()
+          : [],
+      ]);
+
+      const listingMap = new Map(
+        listings.map((l) => [l._id.toString(), l.resourceName])
+      );
+      const ngoMap = new Map(
+        ngos.map((n) => [n._id.toString(), n.organizationName])
+      );
+      const reqMap = new Map(
+        requirements.map((r) => [r._id.toString(), r.resourceName])
+      );
+
+      const enriched = rows.map((row) => {
+        const resourceName = listingMap.get(row.resourceListingId.toString());
+        const sourceNgoName = ngoMap.get(row.sourceNgoProfileId.toString());
+        const receivingNgoName = ngoMap.get(
+          row.receivingNgoProfileId.toString()
+        );
+        const linkedRequirementName = row.linkedRequirementId
+          ? reqMap.get(row.linkedRequirementId.toString())
+          : undefined;
+        return {
+          ...row,
+          ...(resourceName ? { resourceName } : {}),
+          ...(sourceNgoName ? { sourceNgoName } : {}),
+          ...(receivingNgoName ? { receivingNgoName } : {}),
+          ...(linkedRequirementName ? { linkedRequirementName } : {}),
+        };
+      });
+
+      return buildPaginatedResult(
+        enriched,
+        total,
+        pagination.page,
+        pagination.limit
+      );
     },
 
     async updateTransferSourceStatus(input: {
@@ -922,7 +1370,7 @@ export function createResourceService(deps: ResourceServiceDeps = {}) {
 
         if (input.dto.status === "CANCELLED") {
           const qty = transfer.quantityTransferred;
-          await ResourceListing.updateOne(
+          const restoreRes = await ResourceListing.updateOne(
             {
               _id: transfer.resourceListingId,
               allocatedQuantity: { $gte: qty },
@@ -938,9 +1386,15 @@ export function createResourceService(deps: ResourceServiceDeps = {}) {
                 $set: {
                   status: {
                     $cond: [
-                      { $eq: ["$allocatedQuantity", 0] },
-                      "AVAILABLE",
-                      "PARTIALLY_ALLOCATED",
+                      { $in: ["$status", ["WITHDRAWN", "EXPIRED"]] },
+                      "$status",
+                      {
+                        $cond: [
+                          { $eq: ["$allocatedQuantity", 0] },
+                          "AVAILABLE",
+                          "PARTIALLY_ALLOCATED",
+                        ],
+                      },
                     ],
                   },
                 },
@@ -948,6 +1402,12 @@ export function createResourceService(deps: ResourceServiceDeps = {}) {
             ],
             { session, updatePipeline: true }
           );
+          if (restoreRes.matchedCount !== 1) {
+            throw ApiError.conflict(
+              "Resource listing inventory inconsistency prevented transfer cancellation",
+              ERROR_CODES.CONFLICT
+            );
+          }
           await ResourceRequest.updateOne(
             { _id: transfer.resourceRequestId },
             { $set: { fulfillmentStatus: "CANCELLED" } },
@@ -975,7 +1435,25 @@ export function createResourceService(deps: ResourceServiceDeps = {}) {
         return updated;
       });
 
-      return tx.value;
+      const updatedTransfer = tx.value;
+      await notifyEligibleResourceStaff({
+        notificationService,
+        ngoProfileId: updatedTransfer.receivingNgoProfileId,
+        type: "RESOURCE_TRANSFER",
+        title: `Resource transfer ${input.dto.status.toLowerCase().replace(/_/g, " ")}`,
+        message: `Incoming resource transfer (${updatedTransfer.quantityTransferred} ${updatedTransfer.unit}) status changed to ${input.dto.status}.`,
+        relatedEntityType: "ResourceTransfer",
+        relatedEntityId: updatedTransfer._id,
+        dedupeParts: [
+          "resource_transfer",
+          updatedTransfer._id.toString(),
+          "status",
+          input.dto.status,
+        ],
+        excludeUserId: input.actor.id,
+      });
+
+      return updatedTransfer;
     },
 
     async confirmTransferReceipt(input: {
@@ -1044,7 +1522,25 @@ export function createResourceService(deps: ResourceServiceDeps = {}) {
         return updated;
       });
 
-      return tx.value;
+      const confirmedTransfer = tx.value;
+      await notifyEligibleResourceStaff({
+        notificationService,
+        ngoProfileId: confirmedTransfer.sourceNgoProfileId,
+        type: "RESOURCE_TRANSFER",
+        title: "Resource transfer confirmed",
+        message: `The receiving NGO confirmed receipt of your resource transfer (${confirmedTransfer.quantityTransferred} ${confirmedTransfer.unit}).`,
+        relatedEntityType: "ResourceTransfer",
+        relatedEntityId: confirmedTransfer._id,
+        dedupeParts: [
+          "resource_transfer",
+          confirmedTransfer._id.toString(),
+          "status",
+          "CONFIRMED",
+        ],
+        excludeUserId: input.actor.id,
+      });
+
+      return confirmedTransfer;
     },
 
     // --- RequirementFulfillment ---
@@ -1060,156 +1556,192 @@ export function createResourceService(deps: ResourceServiceDeps = {}) {
       const reqObjId = parseId(input.requirementId, "requirementId");
       const actorObjId = parseId(input.actor.id, "actor userId");
       const normalizedUnit = normalizeUnit(input.dto.unit);
-
-      const requirement = await NGORequirement.findOne(
-        withTenantFilter(input.scope, { _id: reqObjId })
-      ).lean();
-      if (!requirement) {
-        throw ApiError.notFound("NGO requirement not found");
-      }
-      if (
-        requirement.status === "CANCELLED" ||
-        requirement.status === "EXPIRED"
-      ) {
-        throw ApiError.conflict(
-          `Cannot fulfill a ${requirement.status} requirement`,
-          ERROR_CODES.CONFLICT
-        );
-      }
-      if (normalizeUnit(requirement.unit) !== normalizedUnit) {
-        throw ApiError.badRequest(
-          `Unit mismatch: requirement expects '${requirement.unit}'`,
-          ERROR_CODES.VALIDATION_ERROR
-        );
-      }
-
-      if (input.dto.contributionId) {
-        const contribObjId = parseId(input.dto.contributionId, "contributionId");
-        const contrib = await Contribution.findOne(
-          withTenantFilter(input.scope, { _id: contribObjId })
-        ).lean();
-        if (!contrib) {
-          throw ApiError.notFound("Contribution not found for this NGO");
-        }
-        if (!contrib.requirementId.equals(reqObjId)) {
-          throw ApiError.badRequest(
-            "Contribution is linked to a different requirement",
-            ERROR_CODES.VALIDATION_ERROR
-          );
-        }
-        if (contrib.status !== "DELIVERED" && contrib.status !== "VERIFIED") {
-          throw ApiError.conflict(
-            "Contribution must be DELIVERED or VERIFIED before recording fulfillment",
-            ERROR_CODES.CONFLICT
-          );
-        }
-        if (normalizeUnit(contrib.unit) !== normalizedUnit) {
-          throw ApiError.badRequest(
-            "Contribution unit does not match requirement unit",
-            ERROR_CODES.VALIDATION_ERROR
-          );
-        }
-        if (input.dto.fulfilledQuantity > contrib.quantity) {
-          throw ApiError.badRequest(
-            "Fulfillment quantity cannot exceed contribution quantity",
-            ERROR_CODES.VALIDATION_ERROR
-          );
-        }
-      }
-
-      if (input.dto.resourceTransferId) {
-        const transferObjId = parseId(
-          input.dto.resourceTransferId,
-          "resourceTransferId"
-        );
-        const transfer = await ResourceTransfer.findOne({
-          _id: transferObjId,
-          receivingNgoProfileId: input.scope.ngoProfileId,
-        }).lean();
-        if (!transfer) {
-          throw ApiError.notFound(
-            "Confirmed incoming resource transfer not found for this NGO"
-          );
-        }
-        if (
-          transfer.linkedRequirementId &&
-          !transfer.linkedRequirementId.equals(reqObjId)
-        ) {
-          throw ApiError.badRequest(
-            "Transfer is linked to a different requirement",
-            ERROR_CODES.VALIDATION_ERROR
-          );
-        }
-        if (transfer.status !== "CONFIRMED") {
-          throw ApiError.conflict(
-            "Resource transfer must be CONFIRMED before recording fulfillment",
-            ERROR_CODES.CONFLICT
-          );
-        }
-        if (normalizeUnit(transfer.unit) !== normalizedUnit) {
-          throw ApiError.badRequest(
-            "Transfer unit does not match requirement unit",
-            ERROR_CODES.VALIDATION_ERROR
-          );
-        }
-        if (input.dto.fulfilledQuantity > transfer.quantityTransferred) {
-          throw ApiError.badRequest(
-            "Fulfillment quantity cannot exceed transferred quantity",
-            ERROR_CODES.VALIDATION_ERROR
-          );
-        }
-      }
-
-      if (
-        requirement.onHandQuantity +
-          requirement.fulfilledQuantity +
-          input.dto.fulfilledQuantity >
-        requirement.requiredQuantity
-      ) {
-        throw ApiError.conflict(
-          "Fulfillment would exceed requiredQuantity",
-          ERROR_CODES.CONFLICT
-        );
-      }
+      const contribObjId = input.dto.contributionId
+        ? parseId(input.dto.contributionId, "contributionId")
+        : undefined;
+      const transferObjId = input.dto.resourceTransferId
+        ? parseId(input.dto.resourceTransferId, "resourceTransferId")
+        : undefined;
 
       try {
-        const created = await RequirementFulfillment.create({
-          requirementId: reqObjId,
-          ngoProfileId: input.scope.ngoProfileId,
-          ...(input.dto.contributionId
-            ? { contributionId: new Types.ObjectId(input.dto.contributionId) }
-            : {}),
-          ...(input.dto.resourceTransferId
-            ? {
-                resourceTransferId: new Types.ObjectId(
-                  input.dto.resourceTransferId
-                ),
-              }
-            : {}),
-          fulfilledQuantity: input.dto.fulfilledQuantity,
-          unit: normalizedUnit,
-          fulfillmentDate: nowFn(),
-          verificationStatus: "PENDING",
-          evidenceUrls: input.dto.evidenceUrls,
-          recordedBy: actorObjId,
-          ...(input.dto.notes ? { notes: input.dto.notes } : {}),
+        const tx = await runInTransaction(startSession, async (session) => {
+          const requirement = await NGORequirement.findOne(
+            withTenantFilter(input.scope, { _id: reqObjId })
+          )
+            .session(session)
+            .lean();
+          if (!requirement) {
+            throw ApiError.notFound("NGO requirement not found");
+          }
+          if (
+            requirement.status === "CANCELLED" ||
+            requirement.status === "EXPIRED"
+          ) {
+            throw ApiError.conflict(
+              `Cannot fulfill a ${requirement.status} requirement`,
+              ERROR_CODES.CONFLICT
+            );
+          }
+          if (normalizeUnit(requirement.unit) !== normalizedUnit) {
+            throw ApiError.badRequest(
+              `Unit mismatch: requirement expects '${requirement.unit}'`,
+              ERROR_CODES.VALIDATION_ERROR
+            );
+          }
+
+          if (contribObjId) {
+            const existingContrib = await Contribution.findOne(
+              withTenantFilter(input.scope, { _id: contribObjId })
+            )
+              .session(session)
+              .lean();
+            if (!existingContrib) {
+              throw ApiError.notFound("Contribution not found for this NGO");
+            }
+            if (!existingContrib.requirementId.equals(reqObjId)) {
+              throw ApiError.badRequest(
+                "Contribution is linked to a different requirement",
+                ERROR_CODES.VALIDATION_ERROR
+              );
+            }
+            if (
+              existingContrib.status !== "DELIVERED" &&
+              existingContrib.status !== "VERIFIED"
+            ) {
+              throw ApiError.conflict(
+                "Contribution must be DELIVERED or VERIFIED before recording fulfillment",
+                ERROR_CODES.CONFLICT
+              );
+            }
+            if (normalizeUnit(existingContrib.unit) !== normalizedUnit) {
+              throw ApiError.badRequest(
+                "Contribution unit does not match requirement unit",
+                ERROR_CODES.VALIDATION_ERROR
+              );
+            }
+            if (input.dto.fulfilledQuantity > existingContrib.quantity) {
+              throw ApiError.badRequest(
+                "Fulfillment quantity cannot exceed contribution quantity",
+                ERROR_CODES.VALIDATION_ERROR
+              );
+            }
+
+            // Shared-document write lock on the Contribution document (zero schema changes).
+            // Strictly advancing updatedAt guarantees a non-no-op WiredTiger write conflict
+            // against concurrent updateContributionStatus() cancellation on the same document.
+            const nextTouch = new Date(
+              Math.max(
+                nowFn().getTime(),
+                (existingContrib.updatedAt?.getTime() ?? 0) + 1
+              )
+            );
+            const lockedContrib = await Contribution.findOneAndUpdate(
+              withTenantFilter(input.scope, {
+                _id: contribObjId,
+                status: { $in: ["DELIVERED", "VERIFIED"] },
+              }),
+              { $set: { updatedAt: nextTouch } },
+              { returnDocument: "after", session, timestamps: false }
+            ).lean();
+            if (!lockedContrib) {
+              throw ApiError.conflict(
+                "Contribution must be DELIVERED or VERIFIED before recording fulfillment",
+                ERROR_CODES.CONFLICT
+              );
+            }
+          }
+
+          if (transferObjId) {
+            const transfer = await ResourceTransfer.findOne({
+              _id: transferObjId,
+              receivingNgoProfileId: input.scope.ngoProfileId,
+            })
+              .session(session)
+              .lean();
+            if (!transfer) {
+              throw ApiError.notFound(
+                "Confirmed incoming resource transfer not found for this NGO"
+              );
+            }
+            if (
+              transfer.linkedRequirementId &&
+              !transfer.linkedRequirementId.equals(reqObjId)
+            ) {
+              throw ApiError.badRequest(
+                "Transfer is linked to a different requirement",
+                ERROR_CODES.VALIDATION_ERROR
+              );
+            }
+            if (transfer.status !== "CONFIRMED") {
+              throw ApiError.conflict(
+                "Resource transfer must be CONFIRMED before recording fulfillment",
+                ERROR_CODES.CONFLICT
+              );
+            }
+            if (normalizeUnit(transfer.unit) !== normalizedUnit) {
+              throw ApiError.badRequest(
+                "Transfer unit does not match requirement unit",
+                ERROR_CODES.VALIDATION_ERROR
+              );
+            }
+            if (input.dto.fulfilledQuantity > transfer.quantityTransferred) {
+              throw ApiError.badRequest(
+                "Fulfillment quantity cannot exceed transferred quantity",
+                ERROR_CODES.VALIDATION_ERROR
+              );
+            }
+          }
+
+          if (
+            requirement.onHandQuantity +
+              requirement.fulfilledQuantity +
+              input.dto.fulfilledQuantity >
+            requirement.requiredQuantity
+          ) {
+            throw ApiError.conflict(
+              "Fulfillment would exceed requiredQuantity",
+              ERROR_CODES.CONFLICT
+            );
+          }
+
+          const [created] = await RequirementFulfillment.create(
+            [
+              {
+                requirementId: reqObjId,
+                ngoProfileId: input.scope.ngoProfileId,
+                ...(contribObjId ? { contributionId: contribObjId } : {}),
+                ...(transferObjId ? { resourceTransferId: transferObjId } : {}),
+                fulfilledQuantity: input.dto.fulfilledQuantity,
+                unit: normalizedUnit,
+                fulfillmentDate: nowFn(),
+                verificationStatus: "PENDING",
+                evidenceUrls: input.dto.evidenceUrls,
+                recordedBy: actorObjId,
+                ...(input.dto.notes ? { notes: input.dto.notes } : {}),
+              },
+            ],
+            { session }
+          );
+
+          await recordAuditLog({
+            actor: input.actor,
+            ngoProfileId: input.scope.ngoProfileId,
+            action: "FULFILLMENT_RECORDED",
+            entityType: "RequirementFulfillment",
+            entityId: created._id,
+            metadata: {
+              requirementId: reqObjId.toHexString(),
+              fulfilledQuantity: input.dto.fulfilledQuantity,
+            },
+            requestId: input.requestId,
+            ipAddress: input.ipAddress,
+            session,
+          });
+
+          return created.toObject();
         });
 
-        await recordAuditLog({
-          actor: input.actor,
-          ngoProfileId: input.scope.ngoProfileId,
-          action: "FULFILLMENT_RECORDED",
-          entityType: "RequirementFulfillment",
-          entityId: created._id,
-          metadata: {
-            requirementId: reqObjId.toHexString(),
-            fulfilledQuantity: input.dto.fulfilledQuantity,
-          },
-          requestId: input.requestId,
-          ipAddress: input.ipAddress,
-        });
-
-        return created.toObject();
+        return tx.value;
       } catch (err) {
         if ((err as { code?: number })?.code === 11000) {
           throw ApiError.conflict(
@@ -1219,6 +1751,101 @@ export function createResourceService(deps: ResourceServiceDeps = {}) {
         }
         throw err;
       }
+    },
+
+    /**
+     * Tenant-scoped listing of fulfillments submitted by the active NGO.
+     * Enriches linked requirement details via a single batched query (no N+1)
+     * and omits internal user ObjectIds (recordedBy/verifiedBy) for least privilege.
+     */
+    async listTenantFulfillments(
+      scope: TenantScope,
+      pagination: ParsedPagination,
+      filters: {
+        verificationStatus?: FulfillmentVerificationStatus;
+        requirementId?: string;
+      } = {}
+    ) {
+      const extra: Record<string, unknown> = {};
+      if (filters.verificationStatus) {
+        extra.verificationStatus = filters.verificationStatus;
+      }
+      if (filters.requirementId && isValidObjectIdString(filters.requirementId)) {
+        extra.requirementId = new Types.ObjectId(filters.requirementId);
+      }
+
+      const query = withTenantFilter(scope, extra);
+      const [rows, total] = await Promise.all([
+        RequirementFulfillment.find(query)
+          .select(
+            "requirementId ngoProfileId contributionId resourceTransferId fulfilledQuantity unit fulfillmentDate verificationStatus evidenceUrls notes verificationNotes verifiedAt createdAt updatedAt"
+          )
+          .sort(pagination.sort)
+          .skip(pagination.skip)
+          .limit(pagination.limit)
+          .lean(),
+        RequirementFulfillment.countDocuments(query),
+      ]);
+
+      const reqIds = Array.from(
+        new Set(rows.map((r) => r.requirementId.toString()))
+      );
+      const requirements =
+        reqIds.length > 0
+          ? await NGORequirement.find(
+              withTenantFilter(scope, { _id: { $in: reqIds } })
+            )
+              .select(
+                "resourceName category urgency unit requiredQuantity onHandQuantity fulfilledQuantity shortageQuantity status"
+              )
+              .lean()
+          : [];
+      const reqMap = new Map(requirements.map((r) => [r._id.toString(), r]));
+
+      const items = rows.map((row) => {
+        const reqInfo = reqMap.get(row.requirementId.toString());
+        return {
+          id: row._id.toString(),
+          requirementId: row.requirementId.toString(),
+          ngoProfileId: row.ngoProfileId.toString(),
+          ...(row.contributionId
+            ? { contributionId: row.contributionId.toString() }
+            : {}),
+          ...(row.resourceTransferId
+            ? { resourceTransferId: row.resourceTransferId.toString() }
+            : {}),
+          fulfilledQuantity: row.fulfilledQuantity,
+          unit: row.unit,
+          fulfillmentDate: row.fulfillmentDate,
+          verificationStatus: row.verificationStatus,
+          evidenceUrls: row.evidenceUrls ?? [],
+          ...(row.notes ? { notes: row.notes } : {}),
+          ...(row.verificationNotes
+            ? { verificationNotes: row.verificationNotes }
+            : {}),
+          ...(row.verifiedAt ? { verifiedAt: row.verifiedAt } : {}),
+          ...(row.createdAt ? { createdAt: row.createdAt } : {}),
+          ...(row.updatedAt ? { updatedAt: row.updatedAt } : {}),
+          ...(reqInfo
+            ? {
+                requirement: {
+                  id: reqInfo._id.toString(),
+                  resourceName: reqInfo.resourceName,
+                  category: reqInfo.category,
+                  urgency: reqInfo.urgency,
+                  unit: reqInfo.unit,
+                  requiredQuantity: reqInfo.requiredQuantity,
+                  onHandQuantity: reqInfo.onHandQuantity,
+                  fulfilledQuantity: reqInfo.fulfilledQuantity,
+                  shortageQuantity: reqInfo.shortageQuantity,
+                  status: reqInfo.status,
+                },
+              }
+            : {}),
+        };
+      });
+
+      return buildPaginatedResult(items, total, pagination.page, pagination.limit);
     },
 
     /**
@@ -1251,7 +1878,7 @@ export function createResourceService(deps: ResourceServiceDeps = {}) {
       const [rows, total] = await Promise.all([
         RequirementFulfillment.find(query)
           .select(
-            "requirementId ngoProfileId contributionId resourceTransferId fulfilledQuantity unit fulfillmentDate verificationStatus evidenceUrls notes verifiedBy verifiedAt createdAt updatedAt"
+            "requirementId ngoProfileId contributionId resourceTransferId fulfilledQuantity unit fulfillmentDate verificationStatus evidenceUrls notes verificationNotes verifiedBy verifiedAt createdAt updatedAt"
           )
           .sort(pagination.sort)
           .skip(pagination.skip)
@@ -1298,6 +1925,9 @@ export function createResourceService(deps: ResourceServiceDeps = {}) {
           verificationStatus: row.verificationStatus,
           evidenceUrls: row.evidenceUrls ?? [],
           ...(row.notes ? { notes: row.notes } : {}),
+          ...(row.verificationNotes
+            ? { verificationNotes: row.verificationNotes }
+            : {}),
           ...(row.verifiedBy ? { verifiedBy: row.verifiedBy.toString() } : {}),
           ...(row.verifiedAt ? { verifiedAt: row.verifiedAt } : {}),
           ...(row.createdAt ? { createdAt: row.createdAt } : {}),
@@ -1348,9 +1978,21 @@ export function createResourceService(deps: ResourceServiceDeps = {}) {
         if (!fulfillment) {
           throw ApiError.notFound("Fulfillment record not found");
         }
-        if (fulfillment.verificationStatus !== "PENDING") {
+        if (
+          fulfillment.verificationStatus !== "PENDING" &&
+          fulfillment.verificationStatus !== "DISPUTED"
+        ) {
           throw ApiError.conflict(
             `Fulfillment has already been finalized (${fulfillment.verificationStatus})`,
+            ERROR_CODES.CONFLICT
+          );
+        }
+        if (
+          fulfillment.verificationStatus === "DISPUTED" &&
+          input.dto.decision === "DISPUTED"
+        ) {
+          throw ApiError.conflict(
+            "Fulfillment is already DISPUTED; resolve to VERIFIED or REJECTED",
             ERROR_CODES.CONFLICT
           );
         }
@@ -1370,13 +2012,18 @@ export function createResourceService(deps: ResourceServiceDeps = {}) {
 
         const updatedFulfillment =
           await RequirementFulfillment.findOneAndUpdate(
-            { _id: id, verificationStatus: "PENDING" },
+            {
+              _id: id,
+              verificationStatus: fulfillment.verificationStatus,
+            },
             {
               $set: {
                 verificationStatus: input.dto.decision,
                 verifiedBy: actorObjId,
                 verifiedAt: nowFn(),
-                ...(input.dto.notes ? { notes: input.dto.notes } : {}),
+                ...(input.dto.notes
+                  ? { verificationNotes: input.dto.notes }
+                  : {}),
               },
             },
             { returnDocument: "after", session }
@@ -1397,6 +2044,12 @@ export function createResourceService(deps: ResourceServiceDeps = {}) {
             .lean();
           if (!reqDoc) {
             throw ApiError.notFound("Target NGO requirement not found");
+          }
+          if (reqDoc.status === "CANCELLED" || reqDoc.status === "EXPIRED") {
+            throw ApiError.conflict(
+              `Cannot verify fulfillment against ${reqDoc.status} requirement`,
+              ERROR_CODES.CONFLICT
+            );
           }
 
           const nextFulfilled =
@@ -1446,6 +2099,7 @@ export function createResourceService(deps: ResourceServiceDeps = {}) {
           entityId: id,
           metadata: {
             requirementId: fulfillment.requirementId.toString(),
+            previousStatus: fulfillment.verificationStatus,
             fulfilledQuantity: fulfillment.fulfilledQuantity,
           },
           requestId: input.requestId,
@@ -1470,7 +2124,35 @@ export function createResourceService(deps: ResourceServiceDeps = {}) {
         relatedEntityId: tx.value.fulfillment._id.toString(),
       });
 
-      return tx.value;
+      const f = tx.value.fulfillment;
+      const req = tx.value.requirement;
+      return {
+        fulfillment: {
+          id: f._id.toString(),
+          requirementId: f.requirementId.toString(),
+          ngoProfileId: f.ngoProfileId.toString(),
+          ...(f.contributionId ? { contributionId: f.contributionId.toString() } : {}),
+          ...(f.resourceTransferId ? { resourceTransferId: f.resourceTransferId.toString() } : {}),
+          fulfilledQuantity: f.fulfilledQuantity,
+          unit: f.unit,
+          fulfillmentDate: f.fulfillmentDate,
+          verificationStatus: f.verificationStatus,
+          evidenceUrls: f.evidenceUrls ?? [],
+          ...(f.notes ? { notes: f.notes } : {}),
+          ...(f.verificationNotes ? { verificationNotes: f.verificationNotes } : {}),
+          ...(f.verifiedAt ? { verifiedAt: f.verifiedAt } : {}),
+          createdAt: f.createdAt,
+          updatedAt: f.updatedAt,
+        },
+        requirement: req
+          ? {
+              id: req._id.toString(),
+              fulfilledQuantity: req.fulfilledQuantity,
+              shortageQuantity: req.shortageQuantity,
+              status: req.status,
+            }
+          : null,
+      };
     },
   };
 }

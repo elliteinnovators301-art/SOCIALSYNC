@@ -554,8 +554,44 @@ export function createNgoService(deps: NgoServiceDeps = {}) {
         );
       }
 
+      // Also enforce SoD against the current active NGO_OWNER membership (covers ownership transfer).
+      const ownerMembership = await NGOMembership.findOne({
+        ngoProfileId: ngoObjId,
+        userId: actorObjId,
+        role: "NGO_OWNER",
+        status: "ACTIVE",
+      })
+        .select("_id")
+        .lean();
+      if (ownerMembership) {
+        throw new ApiError(
+          HTTP_STATUS.FORBIDDEN,
+          "You cannot verify or moderate an NGO you currently own",
+          ERROR_CODES.SOD_VIOLATION
+        );
+      }
+
+      const ALLOWED_VERIFICATION_TRANSITIONS: Record<string, readonly string[]> = {
+        PENDING: ["VERIFIED", "REJECTED", "SUSPENDED"],
+        VERIFIED: ["SUSPENDED"],
+        SUSPENDED: ["VERIFIED", "REJECTED"],
+        REJECTED: [],
+      };
+      const allowedNext =
+        ALLOWED_VERIFICATION_TRANSITIONS[existing.verificationStatus] ?? [];
+      if (!allowedNext.includes(input.dto.decision)) {
+        throw ApiError.conflict(
+          `Cannot transition NGO verification status from ${existing.verificationStatus} to ${input.dto.decision}`,
+          ERROR_CODES.CONFLICT
+        );
+      }
+
       const before = await NGOProfile.findOneAndUpdate(
-        { _id: ngoObjId, isDeleted: false },
+        {
+          _id: ngoObjId,
+          isDeleted: false,
+          verificationStatus: existing.verificationStatus,
+        },
         {
           $set: {
             verificationStatus: input.dto.decision,
@@ -570,7 +606,10 @@ export function createNgoService(deps: NgoServiceDeps = {}) {
         .lean();
 
       if (!before) {
-        throw ApiError.notFound("NGO profile not found");
+        throw ApiError.conflict(
+          "NGO verification status changed concurrently; please refresh and retry",
+          ERROR_CODES.CONFLICT
+        );
       }
 
       const updatedDoc = {
@@ -643,11 +682,15 @@ export function createNgoService(deps: NgoServiceDeps = {}) {
 
     async listUsersForAdmin(
       pagination: ParsedPagination,
-      filters: { role?: UserRole; accountStatus?: AccountStatus } = {}
+      filters: { role?: UserRole; accountStatus?: AccountStatus; search?: string } = {}
     ): Promise<PaginatedResult<AdminUserDto>> {
       const query: Record<string, unknown> = { isDeleted: false };
       if (filters.role) query.role = filters.role;
       if (filters.accountStatus) query.accountStatus = filters.accountStatus;
+      if (filters.search && filters.search.trim()) {
+        const rx = new RegExp(escapeRegex(filters.search.trim()), "i");
+        query.$or = [{ fullName: rx }, { email: rx }];
+      }
 
       const [rows, total] = await Promise.all([
         User.find(query)
@@ -697,6 +740,13 @@ export function createNgoService(deps: NgoServiceDeps = {}) {
           HTTP_STATUS.FORBIDDEN,
           "Requested platform role assignment is not permitted",
           ERROR_CODES.PRIVILEGE_ESCALATION_DENIED
+        );
+      }
+
+      if (target.role === input.dto.role) {
+        throw ApiError.conflict(
+          `User already has platform role ${input.dto.role}`,
+          ERROR_CODES.CONFLICT
         );
       }
 
@@ -762,6 +812,13 @@ export function createNgoService(deps: NgoServiceDeps = {}) {
           HTTP_STATUS.FORBIDDEN,
           "You do not have authority to modify this user's account status",
           ERROR_CODES.PRIVILEGE_ESCALATION_DENIED
+        );
+      }
+
+      if (target.accountStatus === input.dto.accountStatus) {
+        throw ApiError.conflict(
+          `User already has account status ${input.dto.accountStatus}`,
+          ERROR_CODES.CONFLICT
         );
       }
 

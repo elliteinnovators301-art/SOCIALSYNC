@@ -52,6 +52,10 @@ function createInMemoryAuthRepo(): AuthUserRepository & {
       const u = records.get(id);
       return u && !u.isDeleted ? clone(u) : null;
     },
+    async findByIdWithPasswordForAuth(id) {
+      const u = records.get(id);
+      return u && !u.isDeleted ? clone(u) : null;
+    },
     async findByRefreshTokenHash(tokenHash) {
       for (const u of records.values()) {
         if (
@@ -227,6 +231,34 @@ function createInMemoryAuthRepo(): AuthUserRepository & {
       }
       return null;
     },
+    async updateProfile(userId, update) {
+      const u = records.get(userId);
+      if (!u || u.isDeleted) return null;
+      if (typeof update.set.fullName === "string") u.fullName = update.set.fullName;
+      if (typeof update.set.phone === "string") u.phone = update.set.phone;
+      if ("phone" in update.unset) u.phone = undefined;
+      if (typeof update.set.avatarUrl === "string") u.avatarUrl = update.set.avatarUrl;
+      if ("avatarUrl" in update.unset) u.avatarUrl = undefined;
+      u.location = { ...(u.location ?? {}) };
+      for (const key of ["city", "state", "country"] as const) {
+        const path = `location.${key}`;
+        if (typeof update.set[path] === "string") {
+          u.location[key] = update.set[path] as string;
+        }
+        if (path in update.unset) delete u.location[key];
+      }
+      return clone(u);
+    },
+    async changePasswordAtomically(userId, expectedPasswordHash, newPasswordHash) {
+      const u = records.get(userId);
+      if (!u || u.isDeleted || u.passwordHash !== expectedPasswordHash) return null;
+      u.passwordHash = newPasswordHash;
+      u.refreshSessions = [];
+      u.passwordResetTokenHash = undefined;
+      u.passwordResetExpiresAt = undefined;
+      u.tokenVersion += 1;
+      return clone(u);
+    },
   };
   return repo;
 }
@@ -284,13 +316,33 @@ function makeTestHarness(overrides?: {
     EMAIL_PROVIDER: "disabled" as const,
   };
 
+  const capturedConsents: Array<{
+    userId: string;
+    consentedAt: Date;
+    policyVersion: string;
+  }> = [];
+
   const app = createApp({
     env,
     getDbState: () => "CONNECTED",
-    authDeps: { repo, emailService, now: overrides?.clock },
+    authDeps: {
+      repo,
+      emailService,
+      now: overrides?.clock,
+      recordRegistrationConsent: async (entry) => {
+        capturedConsents.push(entry);
+      },
+    },
   });
 
-  return { app, env, repo, capturedVerifyTokens, capturedResetTokens };
+  return {
+    app,
+    env,
+    repo,
+    capturedVerifyTokens,
+    capturedResetTokens,
+    capturedConsents,
+  };
 }
 
 function extractCookies(setCookieHeader: string[] | string | undefined) {
@@ -317,7 +369,7 @@ async function registerVerifyAndLogin(
 ) {
   const reg = await request(harness.app)
     .post("/api/v1/auth/register")
-    .send({ fullName: "Asha Nair", email, password });
+    .send({ fullName: "Asha Nair", email, password, acceptTerms: true });
   expect(reg.status).toBe(201);
 
   const verifyToken = harness.capturedVerifyTokens.at(-1)!;
@@ -353,9 +405,13 @@ describe("Phase 4.3 — Registration & Password Security", () => {
       fullName: "Ravi Kumar",
       email: "  RAVI@Example.ORG ",
       password: "MySecurePassword1",
+      acceptTerms: true,
     });
 
     expect(res.status).toBe(201);
+    expect(h.capturedConsents).toHaveLength(1);
+    expect(h.capturedConsents[0].userId).toBe(res.body.data.user.id);
+    expect(h.capturedConsents[0].policyVersion).toBe("1.0");
     expect(res.body.data.user.email).toBe("ravi@example.org");
     expect(res.body.data.user.role).toBe("DONOR");
     expect(res.body.data.user.emailVerified).toBe(false);
@@ -378,6 +434,7 @@ describe("Phase 4.3 — Registration & Password Security", () => {
       fullName: "User One",
       email: "dup@example.org",
       password: "ValidPassword1",
+      acceptTerms: true,
     });
 
     expect(
@@ -386,6 +443,7 @@ describe("Phase 4.3 — Registration & Password Security", () => {
           fullName: "User Two",
           email: "dup@example.org",
           password: "ValidPassword1",
+          acceptTerms: true,
         })
       ).status
     ).toBe(409);
@@ -442,6 +500,7 @@ describe("Phase 4.3 — Registration & Password Security", () => {
           fullName: "Attacker",
           email: `atk-${Math.random()}@example.org`,
           password: "ValidPassword1",
+          acceptTerms: true,
           ...extra,
         });
       expect(res.status).toBe(400);
@@ -459,6 +518,7 @@ describe("Phase 4.3 — Login & Account Policies", () => {
       fullName: "Unverified User",
       email: "unv@example.org",
       password: "SafePassword1",
+      acceptTerms: true,
     });
 
     const unvLogin = await request(h.app)
@@ -856,6 +916,7 @@ describe("Phase 4.3 — Password Reset & Email Verification", () => {
       fullName: "Verify Me",
       email: "ver@example.org",
       password: "SafePassword1",
+      acceptTerms: true,
     });
     const firstToken = h.capturedVerifyTokens.at(-1)!;
 
@@ -899,6 +960,7 @@ describe("Phase 4.3 — Password Reset & Email Verification", () => {
       fullName: "Expire Me",
       email: "exp@example.org",
       password: "SafePassword1",
+      acceptTerms: true,
     });
     const expToken = h.capturedVerifyTokens.at(-1)!;
     nowMs += 25 * 3_600_000;
@@ -1032,6 +1094,7 @@ describe("Phase 4.3 Security Fixes — CSRF-01, CSRF-02 & AUTH-MONGO-01", () => 
       fullName: "Secure Cookie User",
       email: "secure@example.org",
       password: "SafePassword123",
+      acceptTerms: true,
     });
     const verifyToken = h.capturedVerifyTokens.at(-1)!;
     await request(h.app)

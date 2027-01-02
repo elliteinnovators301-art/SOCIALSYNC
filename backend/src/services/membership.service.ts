@@ -29,6 +29,7 @@ import {
   type EmailDeliveryResult,
   type EmailService,
 } from "./email.service";
+import type { DevEmailOutbox } from "./devEmailOutbox";
 import { generateOpaqueToken, hashOpaqueToken } from "./token.service";
 import { lockNgoAnchor } from "./internal/ngoAnchor";
 
@@ -43,6 +44,9 @@ export interface SafeMembershipDto {
   role: NgoMembershipRole;
   status: MembershipStatus;
   membershipVersion: number;
+  memberName?: string;
+  memberEmail?: string;
+  organizationName?: string;
   sourceInvitationId?: string;
   invitedByUserId?: string;
   joinedAt: Date;
@@ -79,6 +83,8 @@ export interface SafeInvitationDto {
 
 export interface MembershipServiceDeps {
   emailService?: EmailService;
+  /** Optional development-only in-memory email outbox (never active in production). */
+  devOutbox?: DevEmailOutbox;
   now?: () => Date;
   invitationTtlMs?: number;
   startSession?: () => Promise<ClientSession>;
@@ -247,6 +253,7 @@ async function resolveVerifiedActorMembership(input: {
  */
 async function deliverAndRecordInvitationEmail(input: {
   emailService: EmailService;
+  devOutbox?: DevEmailOutbox;
   invitationId: Types.ObjectId;
   ngoProfileId: Types.ObjectId;
   expectedTokenHash: string;
@@ -254,6 +261,7 @@ async function deliverAndRecordInvitationEmail(input: {
   to: string;
   ngoName: string;
   role: string;
+  inviterName?: string;
   rawToken: string;
   expiresAt: Date;
   attemptTime: Date;
@@ -270,6 +278,7 @@ async function deliverAndRecordInvitationEmail(input: {
       to: input.to,
       ngoName: input.ngoName,
       role: input.role,
+      inviterName: input.inviterName,
       rawToken: input.rawToken,
       expiresAt: input.expiresAt,
     });
@@ -290,6 +299,15 @@ async function deliverAndRecordInvitationEmail(input: {
     deliveryStatus = "FAILED";
   }
 
+  const shouldCaptureInDevOutbox = Boolean(
+    input.devOutbox &&
+      deliveryStatus === "DISABLED" &&
+      input.expiresAt > input.attemptTime
+  );
+  const recordedProvider = shouldCaptureInDevOutbox
+    ? "dev_outbox"
+    : emailDelivery.provider.slice(0, 60);
+
   let updated: (INGOInvitation & { _id: Types.ObjectId }) | null;
   try {
     updated = (await NGOInvitation.findOneAndUpdate(
@@ -299,12 +317,13 @@ async function deliverAndRecordInvitationEmail(input: {
           _id: input.invitationId,
           tokenHash: input.expectedTokenHash,
           tokenVersion: input.expectedTokenVersion,
+          ...(shouldCaptureInDevOutbox ? { status: "PENDING" } : {}),
         }
       ),
       {
         $set: {
           emailDeliveryStatus: deliveryStatus,
-          emailDeliveryProvider: emailDelivery.provider.slice(0, 60),
+          emailDeliveryProvider: recordedProvider,
           lastEmailAttemptAt: input.attemptTime,
         },
         $inc: { emailDeliveryAttempts: 1 },
@@ -321,6 +340,28 @@ async function deliverAndRecordInvitationEmail(input: {
   }
 
   if (updated) {
+    if (shouldCaptureInDevOutbox && updated.status === "PENDING") {
+      const captured = input.devOutbox!.record({
+        purpose: "ngo_invitation",
+        to: input.to,
+        rawToken: input.rawToken,
+        expiresAt: input.expiresAt,
+        ngoName: input.ngoName,
+        role: input.role,
+        invitationId: input.invitationId.toHexString(),
+        tokenVersion: input.expectedTokenVersion,
+      });
+      if (captured) {
+        emailDelivery = { delivered: false, provider: "dev_outbox" };
+      } else {
+        // Stale token version or already closed (accepted/revoked) in the race window.
+        return {
+          invitation: toSafeInvitationDto(updated),
+          emailDelivery: { delivered: false, provider: "disabled" },
+          staleResultIgnored: true,
+        };
+      }
+    }
     return {
       invitation: toSafeInvitationDto(updated),
       emailDelivery,
@@ -354,6 +395,7 @@ async function deliverAndRecordInvitationEmail(input: {
 
 export function createMembershipService(deps: MembershipServiceDeps = {}) {
   const emailService = deps.emailService ?? createEmailService();
+  const devOutbox = deps.devOutbox;
   const nowFn = deps.now ?? (() => new Date());
   const invitationTtlMs = deps.invitationTtlMs ?? DEFAULT_INVITATION_TTL_MS;
   const startSession =
@@ -372,11 +414,26 @@ export function createMembershipService(deps: MembershipServiceDeps = {}) {
         .sort({ joinedAt: 1 })
         .lean();
 
-      return rows.map((row) =>
-        toSafeMembershipDto(
-          row as unknown as INGOMembership & { _id: Types.ObjectId }
-        )
+      const ngoIds = Array.from(
+        new Set(rows.map((r) => r.ngoProfileId.toString()))
       );
+      const ngos =
+        ngoIds.length > 0
+          ? await NGOProfile.find({ _id: { $in: ngoIds }, isDeleted: false })
+              .select("organizationName")
+              .lean()
+          : [];
+      const ngoNameMap = new Map(
+        ngos.map((n) => [n._id.toString(), n.organizationName])
+      );
+
+      return rows.map((row) => {
+        const dto = toSafeMembershipDto(
+          row as unknown as INGOMembership & { _id: Types.ObjectId }
+        );
+        const orgName = ngoNameMap.get(dto.ngoProfileId);
+        return orgName ? { ...dto, organizationName: orgName } : dto;
+      });
     },
 
     async listMembersForNgo(input: {
@@ -396,11 +453,31 @@ export function createMembershipService(deps: MembershipServiceDeps = {}) {
         .sort({ joinedAt: 1 })
         .lean();
 
-      return rows.map((row) =>
-        toSafeMembershipDto(
-          row as unknown as INGOMembership & { _id: Types.ObjectId }
-        )
+      // Single batched User lookup (no N+1) exposing only safe directory fields.
+      const uniqueUserIds = Array.from(
+        new Set(rows.map((row) => row.userId.toString()))
       );
+      const users =
+        uniqueUserIds.length > 0
+          ? await User.find({ _id: { $in: uniqueUserIds }, isDeleted: false })
+              .select("fullName email")
+              .lean()
+          : [];
+      const userMap = new Map(
+        users.map((u) => [u._id.toString(), { fullName: u.fullName, email: u.email }])
+      );
+
+      return rows.map((row) => {
+        const dto = toSafeMembershipDto(
+          row as unknown as INGOMembership & { _id: Types.ObjectId }
+        );
+        const userInfo = userMap.get(dto.userId);
+        return {
+          ...dto,
+          ...(userInfo?.fullName ? { memberName: userInfo.fullName } : {}),
+          ...(userInfo?.email ? { memberEmail: userInfo.email } : {}),
+        };
+      });
     },
 
     async updateMemberRole(input: {
@@ -1020,6 +1097,7 @@ export function createMembershipService(deps: MembershipServiceDeps = {}) {
       // Dispatch email STRICTLY post-commit with version/hash fencing (FIN-01).
       return deliverAndRecordInvitationEmail({
         emailService,
+        devOutbox,
         invitationId: tx.value.createdDoc._id,
         ngoProfileId: ngoObjId,
         expectedTokenHash: tokenHash,
@@ -1027,6 +1105,7 @@ export function createMembershipService(deps: MembershipServiceDeps = {}) {
         to: normalizedEmail,
         ngoName: tx.value.ngoName,
         role: input.role,
+        inviterName: input.actor.fullName,
         rawToken,
         expiresAt: tx.value.expiresAt,
         attemptTime: nowFn(),
@@ -1152,6 +1231,7 @@ export function createMembershipService(deps: MembershipServiceDeps = {}) {
 
       return deliverAndRecordInvitationEmail({
         emailService,
+        devOutbox,
         invitationId: tx.value.updatedDoc._id,
         ngoProfileId: ngoObjId,
         expectedTokenHash: tokenHash,
@@ -1159,6 +1239,7 @@ export function createMembershipService(deps: MembershipServiceDeps = {}) {
         to: tx.value.updatedDoc.email,
         ngoName: tx.value.ngoName,
         role: tx.value.updatedDoc.role,
+        inviterName: input.actor.fullName,
         rawToken,
         expiresAt: tx.value.expiresAt,
         attemptTime: nowFn(),
@@ -1271,6 +1352,11 @@ export function createMembershipService(deps: MembershipServiceDeps = {}) {
         }
 
         return toSafeInvitationDto(updated);
+      });
+
+      devOutbox?.clear(tx.value.email, "ngo_invitation", {
+        invitationId: tx.value.id,
+        tombstone: true,
       });
 
       return tx.value;
@@ -1563,6 +1649,11 @@ export function createMembershipService(deps: MembershipServiceDeps = {}) {
             invitation: toSafeInvitationDto(acceptedInvite),
             membership: toSafeMembershipDto(membershipDoc),
           };
+        });
+
+        devOutbox?.clear(tx.value.invitation.email, "ngo_invitation", {
+          invitationId: tx.value.invitation.id,
+          tombstone: true,
         });
 
         return tx.value;

@@ -1,13 +1,18 @@
 import mongoose, { Types, type ClientSession } from "mongoose";
 import type {
+  ConsentStatus,
+  ConsentType,
   ExpenseVerificationStatus,
   ImpactReportStatus,
+  NotificationType,
 } from "../constants/enums";
 import { ERROR_CODES, HTTP_STATUS } from "../constants/httpStatus";
+import { PERMISSIONS } from "../constants/permissions";
 import { Campaign } from "../models/Campaign";
 import { CampaignExpense } from "../models/CampaignExpense";
-import { ConsentRecord } from "../models/ConsentRecord";
+import { ConsentRecord, type IConsentRecord } from "../models/ConsentRecord";
 import { ImpactReport } from "../models/ImpactReport";
+import { NGOMembership } from "../models/NGOMembership";
 import { NGOProfile } from "../models/NGOProfile";
 import { Notification } from "../models/Notification";
 import type { AuthenticatedUser } from "../types/auth.types";
@@ -20,9 +25,15 @@ import {
 import { isValidObjectIdString, withTenantFilter } from "../utils/tenantQuery";
 import { runInTransaction } from "../utils/transaction";
 import { recordAuditLog } from "./audit.service";
-import { evaluateSeparationOfDuties } from "./authorization.service";
+import {
+  evaluateSeparationOfDuties,
+  resolveNgoRolePermissions,
+  resolvePlatformRolePermissions,
+} from "./authorization.service";
+import { verifyActiveConsentRecordIds } from "./consent.helper";
 import {
   defaultNotificationService,
+  toSafeNotificationDto,
   type NotificationService,
 } from "./notification.service";
 import type {
@@ -41,6 +52,23 @@ function parseId(value: string, label: string): Types.ObjectId {
     throw ApiError.badRequest(`Invalid ${label}`, ERROR_CODES.INVALID_ID);
   }
   return new Types.ObjectId(value);
+}
+
+function toSafeConsentRecordDto(
+  doc: IConsentRecord & { _id: { toString(): string } }
+) {
+  return {
+    id: doc._id.toString(),
+    userId: doc.userId.toString(),
+    consentType: doc.consentType,
+    status: doc.status,
+    policyVersion: doc.policyVersion,
+    consentedAt: doc.consentedAt,
+    ...(doc.withdrawnAt ? { withdrawnAt: doc.withdrawnAt } : {}),
+    ...(doc.campaignId ? { campaignId: doc.campaignId.toString() } : {}),
+    ...(doc.notes ? { notes: doc.notes } : {}),
+    ...(doc.createdAt ? { createdAt: doc.createdAt } : {}),
+  };
 }
 
 export interface FinanceServiceDeps {
@@ -501,7 +529,22 @@ export function createFinanceService(deps: FinanceServiceDeps = {}) {
         relatedEntityId: updated._id.toString(),
       });
 
-      return updated;
+      return {
+        id: updated._id.toString(),
+        ...(updated.campaignId ? { campaignId: updated.campaignId.toString() } : {}),
+        ...(updated.ngoProfileId ? { ngoProfileId: updated.ngoProfileId.toString() } : {}),
+        category: updated.category,
+        description: updated.description,
+        amountMinor: updated.amountMinor,
+        currency: updated.currency,
+        ...(updated.vendorName ? { vendorName: updated.vendorName } : {}),
+        expenseDate: updated.expenseDate,
+        status: updated.status,
+        verificationStatus: updated.verificationStatus,
+        ...(updated.verifiedBy ? { verifiedBy: updated.verifiedBy.toString() } : {}),
+        ...(updated.createdAt ? { createdAt: updated.createdAt } : {}),
+        ...(updated.updatedAt ? { updatedAt: updated.updatedAt } : {}),
+      };
     },
 
     // --- ImpactReport ---
@@ -545,6 +588,11 @@ export function createFinanceService(deps: FinanceServiceDeps = {}) {
         throw ApiError.notFound("Campaign not found for this NGO");
       }
 
+      const verifiedConsentIds = await verifyActiveConsentRecordIds({
+        consentRecordIds: input.dto.consentRecordIds,
+        campaignId: campaignObjId,
+      });
+
       const created = await ImpactReport.create({
         campaignId: campaignObjId,
         ngoProfileId: input.scope.ngoProfileId,
@@ -553,9 +601,7 @@ export function createFinanceService(deps: FinanceServiceDeps = {}) {
         resourcesDistributed: input.dto.resourcesDistributed,
         outcomesAchieved: input.dto.outcomesAchieved,
         supportingEvidenceUrls: input.dto.supportingEvidenceUrls,
-        consentRecordIds: input.dto.consentRecordIds.map(
-          (id) => new Types.ObjectId(id)
-        ),
+        consentRecordIds: verifiedConsentIds,
         reportingPeriodStart: input.dto.reportingPeriodStart,
         reportingPeriodEnd: input.dto.reportingPeriodEnd,
         currency: input.dto.currency,
@@ -650,6 +696,33 @@ export function createFinanceService(deps: FinanceServiceDeps = {}) {
       ipAddress?: string;
     }) {
       const id = parseId(input.reportId, "reportId");
+      const current = await ImpactReport.findOne(
+        withTenantFilter(input.scope, { _id: id })
+      )
+        .select("verificationStatus campaignId consentRecordIds")
+        .lean();
+      if (!current) {
+        throw ApiError.notFound("Impact report not found");
+      }
+      if (
+        current.verificationStatus !== "DRAFT" &&
+        current.verificationStatus !== "REJECTED"
+      ) {
+        throw ApiError.conflict(
+          "Only DRAFT or REJECTED impact reports may be submitted",
+          ERROR_CODES.CONFLICT
+        );
+      }
+
+      // Re-verify linked consent records at submission time so consents
+      // withdrawn after drafting cannot be submitted for moderation.
+      if (current.consentRecordIds?.length && current.campaignId) {
+        await verifyActiveConsentRecordIds({
+          consentRecordIds: current.consentRecordIds.map((c) => c.toString()),
+          campaignId: current.campaignId,
+        });
+      }
+
       const updated = await ImpactReport.findOneAndUpdate(
         withTenantFilter(input.scope, {
           _id: id,
@@ -660,12 +733,6 @@ export function createFinanceService(deps: FinanceServiceDeps = {}) {
       ).lean();
 
       if (!updated) {
-        const exists = await ImpactReport.findOne(
-          withTenantFilter(input.scope, { _id: id })
-        )
-          .select("verificationStatus")
-          .lean();
-        if (!exists) throw ApiError.notFound("Impact report not found");
         throw ApiError.conflict(
           "Only DRAFT or REJECTED impact reports may be submitted",
           ERROR_CODES.CONFLICT
@@ -856,7 +923,26 @@ export function createFinanceService(deps: FinanceServiceDeps = {}) {
         relatedEntityId: updated._id.toString(),
       });
 
-      return updated;
+      return {
+        id: updated._id.toString(),
+        ...(updated.campaignId ? { campaignId: updated.campaignId.toString() } : {}),
+        ...(updated.ngoProfileId ? { ngoProfileId: updated.ngoProfileId.toString() } : {}),
+        title: updated.title,
+        beneficiariesReached: updated.beneficiariesReached,
+        resourcesDistributed: updated.resourcesDistributed,
+        outcomesAchieved: updated.outcomesAchieved,
+        supportingEvidenceUrls: updated.supportingEvidenceUrls ?? [],
+        reportingPeriodStart: updated.reportingPeriodStart,
+        reportingPeriodEnd: updated.reportingPeriodEnd,
+        currency: updated.currency,
+        fundsReceivedMinor: updated.fundsReceivedMinor,
+        fundsSpentMinor: updated.fundsSpentMinor,
+        verificationStatus: updated.verificationStatus,
+        ...(updated.verifiedBy ? { verifiedBy: updated.verifiedBy.toString() } : {}),
+        ...(updated.publishedAt ? { publishedAt: updated.publishedAt } : {}),
+        ...(updated.createdAt ? { createdAt: updated.createdAt } : {}),
+        ...(updated.updatedAt ? { updatedAt: updated.updatedAt } : {}),
+      };
     },
 
     // --- Notifications (strictly recipient-scoped) ---
@@ -864,11 +950,12 @@ export function createFinanceService(deps: FinanceServiceDeps = {}) {
     async listMyNotifications(
       actor: AuthenticatedUser,
       pagination: ParsedPagination,
-      filters: { isRead?: boolean } = {}
+      filters: { isRead?: boolean; type?: NotificationType } = {}
     ) {
       const userObjId = parseId(actor.id, "actor userId");
       const query: Record<string, unknown> = { recipientUserId: userObjId };
       if (filters.isRead !== undefined) query.isRead = filters.isRead;
+      if (filters.type !== undefined) query.type = filters.type;
 
       const [rows, total] = await Promise.all([
         Notification.find(query)
@@ -878,7 +965,15 @@ export function createFinanceService(deps: FinanceServiceDeps = {}) {
           .lean(),
         Notification.countDocuments(query),
       ]);
-      return buildPaginatedResult(rows, total, pagination.page, pagination.limit);
+      const safeItems = rows.map((row) =>
+        toSafeNotificationDto(row as Parameters<typeof toSafeNotificationDto>[0])
+      );
+      return buildPaginatedResult(
+        safeItems,
+        total,
+        pagination.page,
+        pagination.limit
+      );
     },
 
     async getMyUnreadCount(actor: AuthenticatedUser): Promise<number> {
@@ -894,14 +989,26 @@ export function createFinanceService(deps: FinanceServiceDeps = {}) {
       const id = parseId(notificationId, "notificationId");
 
       const updated = await Notification.findOneAndUpdate(
-        { _id: id, recipientUserId: userObjId },
+        { _id: id, recipientUserId: userObjId, isRead: false },
         { $set: { isRead: true, readAt: nowFn() } },
         { returnDocument: "after" }
       ).lean();
-      if (!updated) {
+      if (updated) {
+        return toSafeNotificationDto(
+          updated as Parameters<typeof toSafeNotificationDto>[0]
+        );
+      }
+
+      const existing = await Notification.findOne({
+        _id: id,
+        recipientUserId: userObjId,
+      }).lean();
+      if (!existing) {
         throw ApiError.notFound("Notification not found");
       }
-      return updated;
+      return toSafeNotificationDto(
+        existing as Parameters<typeof toSafeNotificationDto>[0]
+      );
     },
 
     async markAllNotificationsRead(actor: AuthenticatedUser): Promise<number> {
@@ -962,6 +1069,70 @@ export function createFinanceService(deps: FinanceServiceDeps = {}) {
         ConsentRecord.countDocuments(query),
       ]);
       return buildPaginatedResult(rows, total, pagination.page, pagination.limit);
+    },
+
+    async listCampaignConsents(
+      actor: AuthenticatedUser,
+      campaignId: string,
+      pagination: ParsedPagination,
+      filters: { consentType?: ConsentType; status?: ConsentStatus } = {}
+    ) {
+      const actorObjId = parseId(actor.id, "actor userId");
+      const campaignObjId = parseId(campaignId, "campaignId");
+
+      const campaign = await Campaign.findOne({
+        _id: campaignObjId,
+        isDeleted: false,
+      })
+        .select("_id ngoProfileId")
+        .lean();
+      if (!campaign) {
+        throw ApiError.notFound("Campaign not found");
+      }
+
+      const isPlatformAuthorized = resolvePlatformRolePermissions(
+        actor.role
+      ).has(PERMISSIONS.CONSENT_RECORD_BENEFICIARY);
+
+      if (!isPlatformAuthorized) {
+        const membership = await NGOMembership.findOne({
+          userId: actorObjId,
+          ngoProfileId: campaign.ngoProfileId,
+          status: "ACTIVE",
+        })
+          .select("role")
+          .lean();
+        const isTenantAuthorized =
+          Boolean(membership) &&
+          resolveNgoRolePermissions(membership!.role).has(
+            PERMISSIONS.CONSENT_RECORD_BENEFICIARY
+          );
+        if (!isTenantAuthorized) {
+          throw ApiError.forbidden(
+            "You do not have permission to view consent records for this campaign",
+            ERROR_CODES.INSUFFICIENT_PERMISSION
+          );
+        }
+      }
+
+      const query: Record<string, unknown> = { campaignId: campaignObjId };
+      if (filters.consentType) query.consentType = filters.consentType;
+      if (filters.status) query.status = filters.status;
+
+      const [rows, total] = await Promise.all([
+        ConsentRecord.find(query)
+          .sort(pagination.sort)
+          .skip(pagination.skip)
+          .limit(pagination.limit)
+          .lean(),
+        ConsentRecord.countDocuments(query),
+      ]);
+      const items = rows.map((row) =>
+        toSafeConsentRecordDto(
+          row as unknown as IConsentRecord & { _id: { toString(): string } }
+        )
+      );
+      return buildPaginatedResult(items, total, pagination.page, pagination.limit);
     },
 
     async recordBeneficiaryConsent(input: {

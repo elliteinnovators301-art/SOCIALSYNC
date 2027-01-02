@@ -1,23 +1,35 @@
 import { apiRequest, type ApiSuccessEnvelope } from "@/lib/api/api-client";
 import type {
+  AcceptInvitationResponse,
   AttendanceStatus,
+  CancelResourceRequestResponse,
   CreateCampaignPayload,
   CreateCampaignUpdatePayload,
+  CreateContributionPayload,
   CreateExpensePayload,
+  CreateFulfillmentPayload,
   CreateImpactReportPayload,
+  CreateInvitationResponse,
   CreateNgoPayload,
   CreateOpportunityPayload,
   CreateRequirementPayload,
   CreateResourceListingPayload,
   CreateShiftPayload,
+  EligibleDonationOptionDto,
+  EligibleRequirementOptionDto,
+  NgoInvitableRole,
   NgoVerificationDetailsDto,
   PaginatedResult,
   SafeCampaignUpdateDto,
+  SafeInvitationDto,
   SafeMembershipDto,
   TenantCampaignDto,
+  TenantContributionDto,
   TenantDonationDto,
   TenantExpenseDto,
+  TenantFulfillmentDto,
   TenantImpactReportDto,
+  TenantMemberDto,
   TenantNgoDto,
   TenantOpportunityDto,
   TenantRegistrationDto,
@@ -27,6 +39,7 @@ import type {
   TenantResourceTransferDto,
   TenantShiftDto,
   UpdateCampaignPayload,
+  UpdateContributionStatusPayload,
   UpdateNgoPayload,
 } from "../types/ngo.types";
 
@@ -220,6 +233,15 @@ export const ngoApi = {
     );
   },
 
+  listEligibleDonationOptions(
+    ngoId: string
+  ): Promise<ApiSuccessEnvelope<{ items: EligibleDonationOptionDto[] }>> {
+    return apiRequest(
+      `/ngos/${encodeURIComponent(ngoId)}/donations/eligible-options`,
+      { method: "GET", withAuth: true }
+    );
+  },
+
   // Volunteer Opportunities, Shifts, Registrations, Attendance
   listOpportunities(
     ngoId: string,
@@ -260,12 +282,16 @@ export const ngoApi = {
   },
 
   listOpportunityShifts(
-    opportunityId: string
+    ngoIdOrOppId: string,
+    opportunityId?: string
   ): Promise<ApiSuccessEnvelope<{ items: TenantShiftDto[] }>> {
-    return apiRequest(
-      `/opportunities/${encodeURIComponent(opportunityId)}/shifts`,
-      { method: "GET" }
-    );
+    const path = opportunityId
+      ? `/ngos/${encodeURIComponent(ngoIdOrOppId)}/opportunities/${encodeURIComponent(opportunityId)}/shifts`
+      : `/opportunities/${encodeURIComponent(ngoIdOrOppId)}/shifts`;
+    return apiRequest(path, {
+      method: "GET",
+      ...(opportunityId ? { withAuth: true } : {}),
+    });
   },
 
   createShift(
@@ -338,6 +364,15 @@ export const ngoApi = {
   ): Promise<ApiSuccessEnvelope<PaginatedResult<TenantRequirementDto>>> {
     return apiRequest(
       `/ngos/${encodeURIComponent(ngoId)}/requirements${buildQuery(params)}`,
+      { method: "GET", withAuth: true }
+    );
+  },
+
+  listEligibleRequirementOptions(
+    ngoId: string
+  ): Promise<ApiSuccessEnvelope<{ items: EligibleRequirementOptionDto[] }>> {
+    return apiRequest(
+      `/ngos/${encodeURIComponent(ngoId)}/requirements/eligible-options`,
       { method: "GET", withAuth: true }
     );
   },
@@ -467,6 +502,20 @@ export const ngoApi = {
     );
   },
 
+  cancelResourceRequest(
+    ngoId: string,
+    requestId: string
+  ): Promise<ApiSuccessEnvelope<CancelResourceRequestResponse>> {
+    return apiRequest(
+      `/ngos/${encodeURIComponent(ngoId)}/resource-requests/${encodeURIComponent(requestId)}/cancel`,
+      {
+        method: "POST",
+        withAuth: true,
+        retryOnUnauthorized: false,
+      }
+    );
+  },
+
   listResourceTransfers(
     ngoId: string,
     params: { page?: number; limit?: number; status?: string } = {}
@@ -506,6 +555,82 @@ export const ngoApi = {
         withAuth: true,
         retryOnUnauthorized: false,
         body: trackingNotes ? { trackingNotes } : {},
+      }
+    );
+  },
+
+  // Contributions & Requirement Fulfillments
+  createContribution(
+    ngoId: string,
+    payload: CreateContributionPayload
+  ): Promise<ApiSuccessEnvelope<{ contribution: TenantContributionDto }>> {
+    return apiRequest(`/ngos/${encodeURIComponent(ngoId)}/contributions`, {
+      method: "POST",
+      withAuth: true,
+      retryOnUnauthorized: false,
+      body: payload,
+    });
+  },
+
+  updateContributionStatus(
+    ngoId: string,
+    contributionId: string,
+    payload: UpdateContributionStatusPayload
+  ): Promise<ApiSuccessEnvelope<{ contribution: TenantContributionDto }>> {
+    return apiRequest(
+      `/ngos/${encodeURIComponent(ngoId)}/contributions/${encodeURIComponent(contributionId)}/status`,
+      {
+        method: "PATCH",
+        withAuth: true,
+        retryOnUnauthorized: false,
+        body: payload,
+      }
+    );
+  },
+
+  listContributions(
+    ngoId: string,
+    params: {
+      page?: number;
+      limit?: number;
+      requirementId?: string;
+      status?: string;
+      contributionType?: string;
+    } = {}
+  ): Promise<ApiSuccessEnvelope<PaginatedResult<TenantContributionDto>>> {
+    return apiRequest(
+      `/ngos/${encodeURIComponent(ngoId)}/contributions${buildQuery(params)}`,
+      { method: "GET", withAuth: true }
+    );
+  },
+
+  listFulfillments(
+    ngoId: string,
+    params: {
+      page?: number;
+      limit?: number;
+      verificationStatus?: string;
+      requirementId?: string;
+    } = {}
+  ): Promise<ApiSuccessEnvelope<PaginatedResult<TenantFulfillmentDto>>> {
+    return apiRequest(
+      `/ngos/${encodeURIComponent(ngoId)}/fulfillments${buildQuery(params)}`,
+      { method: "GET", withAuth: true }
+    );
+  },
+
+  createFulfillment(
+    ngoId: string,
+    requirementId: string,
+    payload: CreateFulfillmentPayload
+  ): Promise<ApiSuccessEnvelope<{ fulfillment: Record<string, unknown> }>> {
+    return apiRequest(
+      `/ngos/${encodeURIComponent(ngoId)}/requirements/${encodeURIComponent(requirementId)}/fulfillments`,
+      {
+        method: "POST",
+        withAuth: true,
+        retryOnUnauthorized: false,
+        body: payload,
       }
     );
   },
@@ -586,12 +711,145 @@ export const ngoApi = {
     );
   },
 
-  getUnreadNotificationCount(): Promise<
-    ApiSuccessEnvelope<{ unreadCount: number }>
+  // Team Members & Invitations
+  listMembers(
+    ngoId: string,
+    params: { page?: number; limit?: number } = {}
+  ): Promise<ApiSuccessEnvelope<PaginatedResult<TenantMemberDto>>> {
+    return apiRequest(
+      `/ngos/${encodeURIComponent(ngoId)}/members${buildQuery(params)}`,
+      { method: "GET", withAuth: true }
+    );
+  },
+
+  updateMemberRole(
+    ngoId: string,
+    membershipId: string,
+    payload: { newRole: NgoInvitableRole; expectedVersion: number }
+  ): Promise<ApiSuccessEnvelope<{ membership: SafeMembershipDto }>> {
+    return apiRequest(
+      `/ngos/${encodeURIComponent(ngoId)}/members/${encodeURIComponent(membershipId)}/role`,
+      {
+        method: "PATCH",
+        withAuth: true,
+        retryOnUnauthorized: false,
+        body: payload,
+      }
+    );
+  },
+
+  suspendMember(
+    ngoId: string,
+    membershipId: string,
+    payload: { expectedVersion: number; reason?: string }
+  ): Promise<ApiSuccessEnvelope<{ membership: SafeMembershipDto }>> {
+    return apiRequest(
+      `/ngos/${encodeURIComponent(ngoId)}/members/${encodeURIComponent(membershipId)}/suspend`,
+      {
+        method: "POST",
+        withAuth: true,
+        retryOnUnauthorized: false,
+        body: payload,
+      }
+    );
+  },
+
+  revokeMember(
+    ngoId: string,
+    membershipId: string,
+    payload: { expectedVersion: number; reason?: string }
+  ): Promise<ApiSuccessEnvelope<{ membership: SafeMembershipDto }>> {
+    return apiRequest(
+      `/ngos/${encodeURIComponent(ngoId)}/members/${encodeURIComponent(membershipId)}`,
+      {
+        method: "DELETE",
+        withAuth: true,
+        retryOnUnauthorized: false,
+        body: payload,
+      }
+    );
+  },
+
+  transferOwnership(
+    ngoId: string,
+    targetMemberUserId: string
+  ): Promise<
+    ApiSuccessEnvelope<{
+      newOwner: SafeMembershipDto;
+      previousOwner: SafeMembershipDto;
+    }>
   > {
-    return apiRequest("/notifications/unread-count", {
-      method: "GET",
+    return apiRequest(
+      `/ngos/${encodeURIComponent(ngoId)}/ownership/transfer`,
+      {
+        method: "POST",
+        withAuth: true,
+        retryOnUnauthorized: false,
+        body: { targetMemberUserId },
+      }
+    );
+  },
+
+  listInvitations(
+    ngoId: string,
+    params: { page?: number; limit?: number } = {}
+  ): Promise<ApiSuccessEnvelope<PaginatedResult<SafeInvitationDto>>> {
+    return apiRequest(
+      `/ngos/${encodeURIComponent(ngoId)}/invitations${buildQuery(params)}`,
+      { method: "GET", withAuth: true }
+    );
+  },
+
+  createInvitation(
+    ngoId: string,
+    payload: { email: string; role: NgoInvitableRole }
+  ): Promise<ApiSuccessEnvelope<CreateInvitationResponse>> {
+    return apiRequest(`/ngos/${encodeURIComponent(ngoId)}/invitations`, {
+      method: "POST",
       withAuth: true,
+      retryOnUnauthorized: false,
+      body: payload,
+    });
+  },
+
+  reissueInvitation(
+    ngoId: string,
+    invitationId: string
+  ): Promise<ApiSuccessEnvelope<CreateInvitationResponse>> {
+    return apiRequest(
+      `/ngos/${encodeURIComponent(ngoId)}/invitations/${encodeURIComponent(invitationId)}/reissue`,
+      {
+        method: "POST",
+        withAuth: true,
+        retryOnUnauthorized: false,
+      }
+    );
+  },
+
+  revokeInvitation(
+    ngoId: string,
+    invitationId: string,
+    reason?: string
+  ): Promise<ApiSuccessEnvelope<{ invitation: SafeInvitationDto }>> {
+    return apiRequest(
+      `/ngos/${encodeURIComponent(ngoId)}/invitations/${encodeURIComponent(invitationId)}/revoke`,
+      {
+        method: "POST",
+        withAuth: true,
+        retryOnUnauthorized: false,
+        body: reason ? { reason } : {},
+      }
+    );
+  },
+
+  acceptInvitation(
+    token: string
+  ): Promise<ApiSuccessEnvelope<AcceptInvitationResponse>> {
+    return apiRequest("/invitations/accept", {
+      method: "POST",
+      withAuth: true,
+      retryOnUnauthorized: false,
+      body: { token },
     });
   },
 };

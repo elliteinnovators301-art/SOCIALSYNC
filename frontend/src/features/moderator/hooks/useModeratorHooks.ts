@@ -179,28 +179,3 @@ export function useModeratorDashboard(activityLimit = 8) {
 
   return { metrics, activity, anyLoading, isRefreshing, refresh: load };
 }
-
-/** Non-blocking unread notification count indicator for Moderator workspace. */
-export function useModeratorUnreadCount(enabled = true): number {
-  const [unreadCount, setUnreadCount] = useState(0);
-
-  useEffect(() => {
-    if (!enabled) return;
-    let active = true;
-    moderatorApi
-      .getUnreadNotificationCount()
-      .then((res) => {
-        if (active && typeof res.data?.unreadCount === "number") {
-          setUnreadCount(res.data.unreadCount);
-        }
-      })
-      .catch(() => {
-        // Non-blocking badge: never disrupt moderator workspace.
-      });
-    return () => {
-      active = false;
-    };
-  }, [enabled]);
-
-  return unreadCount;
-}

@@ -221,6 +221,7 @@ describe("Module 5A — Moderation notifications", () => {
       }) as never
     );
 
+    vi.spyOn(NGOMembership, "findOne").mockReturnValue(mockChain(null) as never);
     const membershipSpy = vi
       .spyOn(NGOMembership, "find")
       .mockReturnValue(mockChain([{ userId: currentOwnerId }]) as never);
@@ -238,7 +239,7 @@ describe("Module 5A — Moderation notifications", () => {
     expect(firstResult.verificationStatus).toBe("VERIFIED");
     expect(firstResult.verificationNotes).toBe("All documents valid");
     expect(updateSpy).toHaveBeenCalledWith(
-      { _id: ngoId, isDeleted: false },
+      { _id: ngoId, isDeleted: false, verificationStatus: "PENDING" },
       expect.any(Object),
       { returnDocument: "before", runValidators: true }
     );
@@ -266,8 +267,23 @@ describe("Module 5A — Moderation notifications", () => {
       }),
     ]);
 
-    // Same-status replay (or concurrent loser whose atomic `before` is already VERIFIED)
-    // does NOT emit duplicate notification even if pre-read saw stale PENDING.
+    // Same-status replay (or concurrent loser) is strictly rejected with 409 and emits no duplicate notification.
+    findOneSpy.mockReturnValueOnce(
+      mockChain({
+        _id: ngoId,
+        adminUserId: legacyCreatorId,
+        verificationStatus: "VERIFIED",
+      }) as never
+    );
+    await expect(
+      service.decideNgoVerification({
+        actor,
+        ngoId: ngoId.toHexString(),
+        dto: { decision: "VERIFIED", notes: "Repeated identical call" },
+      })
+    ).rejects.toMatchObject({ statusCode: 409 });
+
+    // Concurrent race where pre-read saw stale PENDING but CAS update matches 0 docs also returns 409.
     findOneSpy.mockReturnValueOnce(
       mockChain({
         _id: ngoId,
@@ -275,29 +291,14 @@ describe("Module 5A — Moderation notifications", () => {
         verificationStatus: "PENDING",
       }) as never
     );
-    updateSpy.mockReturnValueOnce(
-      mockChain({
-        _id: ngoId,
-        adminUserId: legacyCreatorId,
-        organizationName: "Hope Foundation",
-        registrationNumber: "REG-101",
-        verificationStatus: "VERIFIED",
-        verificationDocuments: [],
-      }) as never
-    );
-    await service.decideNgoVerification({
-      actor,
-      ngoId: ngoId.toHexString(),
-      dto: { decision: "VERIFIED", notes: "Repeated or concurrent identical call" },
-    });
-    expect(auditSpy).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        metadata: expect.objectContaining({
-          previousStatus: "VERIFIED",
-          newStatus: "VERIFIED",
-        }),
+    updateSpy.mockReturnValueOnce(mockChain(null) as never);
+    await expect(
+      service.decideNgoVerification({
+        actor,
+        ngoId: ngoId.toHexString(),
+        dto: { decision: "VERIFIED", notes: "Concurrent loser call" },
       })
-    );
+    ).rejects.toMatchObject({ statusCode: 409 });
     expect(emitBulkMock).toHaveBeenCalledTimes(1);
   });
 
@@ -325,6 +326,7 @@ describe("Module 5A — Moderation notifications", () => {
         verificationDocuments: [],
       }) as never
     );
+    vi.spyOn(NGOMembership, "findOne").mockReturnValue(mockChain(null) as never);
     vi.spyOn(NGOMembership, "find").mockReturnValue({
       select: vi.fn().mockReturnThis(),
       lean: vi.fn().mockRejectedValue(new Error("Transient membership read error")),

@@ -1,88 +1,47 @@
 # SOCIALSYNC – Progress, Expense & Impact Reporting API
 
-**Owner:** Member 2  
-**Collections:** `campaign_updates`, `campaign_expenses`, `impact_reports`, `campaigns`, `donations`, `consent_records`, `audit_logs`
+**Owner:** Member 2
+**Collections:** `campaignUpdates`, `campaignExpenses`, `impactReports`, `campaigns`, `donations`, `consentRecords`, `auditLogs`
+**Document Version:** 1.1.0 *(Reconciled with `campaign.routes.ts` & `finance.routes.ts` — 2027-01-02)*
 
 ---
 
 ## 1. Campaign Progress Updates
 
-### `POST /api/v1/campaigns/:id/updates`
-- **Purpose:** Publish a progress update on an owned campaign.
-- **Auth / Role:** `ngo_admin` (owner).
-- **Body:** `{ title, content, milestoneLabel?, mediaUrls[]?, consentRecordIds[]? }`
-- **Validation:** If `mediaUrls` contains beneficiary photos, caller must link valid `ConsentRecord` IDs (`400 CONSENT_REQUIRED` if missing when marked identifiable).
-- **Response (`201`):** Created update.
+| Method | Endpoint | Auth / Permission | Purpose |
+|---|---|---|---|
+| `POST` | `/api/v1/ngos/:ngoId/campaigns/:campaignId/updates` | Tenant (`CAMPAIGN_UPDATE_CREATE`) | Publish a progress update (`title`, `description`, `milestoneLabel?`, `mediaUrls[]?`, `consentRecordIds[]?`). Server validates every supplied `consentRecordId` exists, is active `GRANTED`, matches `campaignId`, and has not been superseded by a newer `WITHDRAWN` record. |
 
-### `GET /api/v1/campaigns/:id/updates`
-- **Purpose:** List paginated progress updates for a campaign.
-- **Auth / Role:** Public (for approved/active/completed campaigns) / Owner / Moderator.
+*(Public campaign updates are returned via `GET /api/v1/campaigns/:campaignId`; there is no standalone `GET /api/v1/campaigns/:id/updates` endpoint.)*
 
 ---
 
 ## 2. Campaign Expense Records
 
-### `POST /api/v1/campaigns/:id/expenses`
-- **Purpose:** Record an expense separate from donations and increment `campaigns.totalSpentMinor` atomically.
-- **Auth / Role:** `ngo_admin` (owner).
-- **Body:**
-  ```json
-  {
-    "category": "supplies",
-    "description": "Purchased 200 thermal wool blankets",
-    "vendorName": "Kerala Textile Co-op",
-    "amountMinor": 4000000,
-    "currency": "INR",
-    "incurredDate": "2026-12-18T00:00:00.000Z",
-    "receiptUrl": "/private/receipts/rcpt_001.pdf"
-  }
-  ```
-- **Validation:** `amountMinor` positive integer; `currency` matches campaign currency.
-- **Response (`201`):** Created expense record (`status: 'active'`).
+`receiptUrl` is strictly excluded from list DTOs and served only via the dedicated receipt endpoints.
 
-### `GET /api/v1/campaigns/:id/expenses`
-- **Purpose:** List expenses for a campaign.
-- **Auth / Role:** Public (omits private `receiptUrl`!) / Owning `ngo_admin` & `moderator` (includes private `receiptUrl`).
-- **Query Params:** `page`, `limit`, `category`, `status`.
-
-### `PATCH /api/v1/campaigns/:id/expenses/:expenseId/void`
-- **Purpose:** Soft-void an erroneous expense record (never hard-delete financial history) and decrement `campaigns.totalSpentMinor` atomically.
-- **Auth / Role:** `ngo_admin` (owner) or `moderator`.
-- **Body:** `{ "voidReason": "Entered duplicate vendor invoice" }`
-- **Response (`200`):** Voided expense record + audit log created.
+| Method | Endpoint | Auth / Permission | Purpose |
+|---|---|---|---|
+| `POST` | `/api/v1/ngos/:ngoId/campaigns/:campaignId/expenses` | Tenant (`EXPENSE_CREATE`) | Record an expense separate from donations (`amountMinor` safe integer + matching ISO `currency`). |
+| `GET` | `/api/v1/ngos/:ngoId/expenses` | Tenant (`EXPENSE_READ_TENANT`) | Paginated tenant expense records (omits private `receiptUrl`). |
+| `GET` | `/api/v1/ngos/:ngoId/expenses/:expenseId/receipt` | Tenant (`EXPENSE_READ_RECEIPT`) | Retrieve private receipt reference (RBAC & audit enforced). |
+| `POST` | `/api/v1/ngos/:ngoId/expenses/:expenseId/void` | Tenant (`EXPENSE_VOID`) | Soft-void an erroneous expense (`ACTIVE -> VOIDED`) and decrement `campaigns.totalSpentMinor` atomically. |
+| `GET` | `/api/v1/moderation/expenses` | `MODERATOR` / `PLATFORM_ADMIN` (`EXPENSE_VERIFY`) | Moderation queue of expenses awaiting review. |
+| `GET` | `/api/v1/moderation/expenses/:expenseId/receipt` | `MODERATOR` / `PLATFORM_ADMIN` (`EXPENSE_READ_RECEIPT`) | Audited moderation receipt access. |
+| `POST` | `/api/v1/moderation/expenses/:expenseId/verify` | `MODERATOR` / `PLATFORM_ADMIN` (`EXPENSE_VERIFY`) | Record expense verification decision (`VERIFIED` / `REJECTED`). |
 
 ---
 
-## 3. Impact Reports & Financial Transparency
+## 3. Impact Reports & Public Transparency
 
-### `GET /api/v1/campaigns/:id/impact-report`
-- **Purpose:** Retrieve published impact report(s) plus live reconciled financials (`fundsReceivedMinor`, `fundsSpentMinor`, `remainingFundsMinor`).
-- **Auth / Role:** Public (for published reports) / Owner / Moderator (includes drafts).
-- **Response (`200`):**
-  ```json
-  {
-    "success": true,
-    "data": {
-      "financialSummary": {
-        "currency": "INR",
-        "fundsReceivedMinor": 12500000,
-        "fundsSpentMinor": 4000000,
-        "remainingFundsMinor": 8500000,
-        "reconciled": true
-      },
-      "reports": [ ... ]
-    }
-  }
-  ```
+| Method | Endpoint | Auth / Permission | Purpose |
+|---|---|---|---|
+| `GET` | `/api/v1/campaigns/:campaignId/impact-reports` | Public | Paginated `VERIFIED` impact reports for a public campaign. |
+| `POST` | `/api/v1/ngos/:ngoId/impact-reports` | Tenant (`IMPACT_MANAGE`) | Create impact report draft (validates `consentRecordIds`; computes financial snapshots server-side). |
+| `GET` | `/api/v1/ngos/:ngoId/impact-reports` | Tenant (`IMPACT_READ_TENANT`) | Paginated tenant impact reports (filterable by `campaignId`, `verificationStatus`). |
+| `PATCH` | `/api/v1/ngos/:ngoId/impact-reports/:reportId` | Tenant (`IMPACT_MANAGE`) | Update draft/rejected impact report. |
+| `POST` | `/api/v1/ngos/:ngoId/impact-reports/:reportId/submit` | Tenant (`IMPACT_SUBMIT`) | Submit impact report for moderation review (re-validates all `consentRecordIds`). |
+| `GET` | `/api/v1/moderation/impact-reports` | `MODERATOR` / `PLATFORM_ADMIN` (`IMPACT_VERIFY`) | Moderation queue of impact reports. |
+| `POST` | `/api/v1/moderation/impact-reports/:reportId/verify` | `MODERATOR` / `PLATFORM_ADMIN` (`IMPACT_VERIFY`) | Verify or reject impact report (appends audit log & emits notification). |
 
-### `POST /api/v1/campaigns/:id/impact-report`
-- **Purpose:** Create (draft) or publish an impact report for an owned campaign.
-- **Auth / Role:** `ngo_admin` (owner).
-- **Body:** `{ title, reportingPeriodStart, reportingPeriodEnd, beneficiaryCount, beneficiarySummary, completedActivities[], outcomes, consentRecordIds[]?, publish: boolean }`
-- **Validation:** Server computes `fundsReceivedMinor`, `fundsSpentMinor`, and `remainingFundsMinor` snapshots directly from verified DB records — **never trusts client-submitted totals**. Checks active `ConsentRecord` before publishing beneficiary stories/media.
-- **Response (`201`):** Created impact report.
-
-### `GET /api/v1/transparency/summary`
-- **Purpose:** Platform-wide public transparency dashboard metrics (total raised, total spent, remaining funds, active campaigns, fulfilled requirements, verified volunteer hours — zero PII).
-- **Auth / Role:** Public.
-- **Response (`200`):** Aggregated metrics object grouped by currency where applicable.
+> **Transparency Summary Gap (`FND-P2-02`):** A server-side `GET /api/v1/transparency/summary` aggregation endpoint is **not yet implemented**. The frontend `/transparency` page (`frontend/src/app/(public)/transparency/page.tsx`) currently aggregates metrics client-side from public list endpoints (capped at `limit: 100` and up to `15` campaign impact-report requests).

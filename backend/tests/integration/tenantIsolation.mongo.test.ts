@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import mongoose, { Types } from "mongoose";
 import request from "supertest";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -35,7 +36,7 @@ import { ApiError } from "../../src/utils/ApiError";
 
 const RUN_LIVE_MONGO = process.env.RUN_MONGO_INTEGRATION === "true";
 const BASE_URI = "mongodb://127.0.0.1:27017";
-const TMP_DB = `socialsync_p44c_it_${Date.now()}`;
+const TMP_DB = `socialsync_p44c_it_${Date.now()}_${crypto.randomBytes(3).toString("hex")}`;
 
 const testEnv = {
   NODE_ENV: "test" as const,
@@ -121,6 +122,7 @@ function issueToken(userId: Types.ObjectId | string, tokenVersion = 0): string {
 describe.skipIf(!RUN_LIVE_MONGO)(
   "Phase 4.4C-2 — Live MongoDB rs0 Multi-NGO Tenant Isolation",
   () => {
+    let dbVerifiedFresh = false;
     beforeAll(async () => {
       await mongoose.connect(`${BASE_URI}/${TMP_DB}?replicaSet=rs0`, {
         autoCreate: false,
@@ -133,6 +135,7 @@ describe.skipIf(!RUN_LIVE_MONGO)(
       if (dbs.databases.some((d) => d.name === TMP_DB)) {
         throw new Error(`Refusing to touch pre-existing database ${TMP_DB}`);
       }
+      dbVerifiedFresh = true;
 
       if (ALL_MODELS.length !== 23) {
         throw new Error(`Expected 23 registered models, got ${ALL_MODELS.length}`);
@@ -154,11 +157,17 @@ describe.skipIf(!RUN_LIVE_MONGO)(
     });
 
     afterAll(async () => {
-      if (mongoose.connection.readyState === 1) {
+      if (
+        dbVerifiedFresh &&
+        mongoose.connection.readyState === 1 &&
+        mongoose.connection.name === TMP_DB
+      ) {
         await mongoose.connection.dropDatabase();
+      }
+      if (mongoose.connection.readyState !== 0) {
         await mongoose.disconnect();
       }
-    });
+    }, 30_000);
 
     function buildTestApp() {
       const authenticate = createAuthenticateMiddleware(

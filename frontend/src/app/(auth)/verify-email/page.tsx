@@ -1,7 +1,12 @@
+import type { Metadata } from "next";
 import { Suspense } from "react";
 import { AuthSplitFrame } from "@/components/public/AuthAndGallery";
 import { AuthLoadingState } from "@/features/auth/components/AuthLoadingState";
 import { VerifyEmailStatus } from "@/features/auth/components/VerifyEmailStatus";
+
+export const metadata: Metadata = {
+  title: "Verify Email",
+};
 
 export default function VerifyEmailPage() {
   return (

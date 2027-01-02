@@ -31,6 +31,10 @@ export function PasswordInput({
   const [visible, setVisible] = useState(false);
   const errorId = `${id}-error`;
 
+  const toggleLabel = visible
+    ? `Hide ${label.toLowerCase()}`
+    : `Show ${label.toLowerCase()}`;
+
   return (
     <div className="space-y-1.5">
       <label
@@ -62,7 +66,8 @@ export function PasswordInput({
           type="button"
           onClick={() => setVisible((prev) => !prev)}
           disabled={disabled}
-          aria-label={visible ? "Hide password" : "Show password"}
+          aria-label={toggleLabel}
+          aria-controls={id}
           aria-pressed={visible}
           className="absolute inset-y-0 right-0 flex items-center px-3 text-slate-500 transition hover:text-navy-900 focus:outline-none focus-visible:text-brand-700 disabled:opacity-50"
         >

@@ -1,14 +1,31 @@
 flowchart TD
-    A["Volunteer browses open opportunities & shifts"] --> B["Clicks Register for Shift"]
-    B --> C["POST /api/v1/volunteers/shifts/:shiftId/register"]
-    C --> D{"Authenticated as volunteer?"}
-    D -- No --> E["401 UNAUTHENTICATED / 403 FORBIDDEN"]
+    A["Volunteer browses OPEN opportunities & SCHEDULED shifts"] --> B["Clicks Register / Apply for Shift"]
+    B --> C["POST /api/v1/opportunities/:opportunityId/shifts/:shiftId/register (empty body)"]
+    C --> D{"Authenticated with REGISTRATION_CREATE_SELF & valid strict empty body?"}
+    D -- "No (401 / 403 / 400 initialStatus rejected)" --> E["401 UNAUTHENTICATED / 403 INSUFFICIENT_PERMISSION / 400 VALIDATION_ERROR"]
     D -- Yes --> F["Start MongoDB Transaction"]
-    F --> G{"Atomic Shift Update: confirmedCount < capacity?"}
-    G -- No --> H["Abort -> 409 CAPACITY_EXCEEDED"]
-    G -- Yes --> I["Insert VolunteerRegistration (status: registered)"]
-    I --> J{"Unique partial index check"}
-    J -- Duplicate 11000 --> K["Abort & rollback confirmedCount -> 409 DUPLICATE_KEY"]
-    J -- OK --> L["Commit + AuditLog + Notification -> 201 Created"]
-    L --> M["Shift completed: Owning NGO records attendance"]
-    M --> N["Upsert Attendance + update VolunteerProfile derived hours"]
+    F --> G{"Opportunity OPEN?"}
+    G -- No --> G1["Abort -> 404 NOT_FOUND"]
+    G -- Yes --> H{"Owning NGO not deleted & VERIFIED?"}
+    H -- "Missing / deleted" --> H1["Abort -> 404 NOT_FOUND"]
+    H -- "PENDING / REJECTED / SUSPENDED" --> H2["Abort -> 403 NGO_NOT_VERIFIED"]
+    H -- Yes --> I{"Shift SCHEDULED for opportunity & NGO?"}
+    I -- No --> I1["Abort -> 404 NOT_FOUND"]
+    I -- Yes --> J["Server resolves registrationMode (missing legacy -> INSTANT_CONFIRMATION)"]
+    J --> K{"registrationMode"}
+    K -- "INSTANT_CONFIRMATION" --> L{"Atomic Shift Update: confirmedCount < maxCapacity?"}
+    L -- No --> L1["Abort -> 409 CONFLICT"]
+    L -- Yes --> M["Insert VolunteerRegistration (status: APPROVED, approvedAt set, approvedBy unset)"]
+    K -- "NGO_APPROVAL_REQUIRED" --> N["Insert VolunteerRegistration (status: PENDING, confirmedCount unchanged, approvedAt/approvedBy unset)"]
+    M --> O{"Partial unique index (PENDING/APPROVED)"}
+    N --> O
+    O -- "Duplicate 11000" --> P["Abort & rollback -> 409 DUPLICATE_KEY"]
+    O -- OK --> Q["Commit + AuditLog VOLUNTEER_REGISTERED -> 201 Created"]
+    N -. "Later NGO review: PATCH /api/v1/ngos/:ngoId/registrations/:registrationId" .-> R{"NGO approves PENDING?"}
+    R -- "APPROVED" --> S{"Atomic Shift Update: confirmedCount < maxCapacity?"}
+    S -- No --> S1["409 CONFLICT"]
+    S -- Yes --> T["status: APPROVED, confirmedCount + 1, approvedBy & approvedAt set"]
+    R -- "REJECTED" --> U["status: REJECTED, confirmedCount unchanged"]
+    M --> V["Attendance eligible (APPROVED) / NGO records attendance (never alters confirmedCount)"]
+    T --> V
+    V --> W["Optional terminal status (COMPLETED / NO_SHOW) — no backward transitions"]

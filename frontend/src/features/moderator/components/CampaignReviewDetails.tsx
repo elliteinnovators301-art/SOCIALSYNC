@@ -18,6 +18,7 @@ import {
 } from "@/components/common/ConfirmDecisionModal";
 import { StatusBadge } from "@/components/common/StatusBadge";
 import { EmptyState, ErrorState } from "@/components/public/UiStates";
+import { CampaignConsentsPanel } from "@/features/consents/components/CampaignConsentsPanel";
 import {
   CATEGORY_LABELS,
   formatMinorCurrency,
@@ -515,6 +516,12 @@ export function CampaignReviewDetails({ campaignId }: { campaignId: string }) {
           </button>
         </div>
       </section>
+
+      <CampaignConsentsPanel
+        campaignId={campaignId}
+        allowRecord={false}
+        title="Campaign Consent Audit"
+      />
 
       {modalConfig && (
         <ConfirmDecisionModal

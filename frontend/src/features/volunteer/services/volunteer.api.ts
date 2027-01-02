@@ -87,8 +87,7 @@ export const volunteerApi = {
 
   registerForShift(
     opportunityId: string,
-    shiftId: string,
-    initialStatus: "PENDING" | "APPROVED" = "APPROVED"
+    shiftId: string
   ): Promise<ApiSuccessEnvelope<{ registration: VolunteerRegistrationDto }>> {
     return apiRequest<{ registration: VolunteerRegistrationDto }>(
       `/opportunities/${encodeURIComponent(opportunityId)}/shifts/${encodeURIComponent(shiftId)}/register`,
@@ -96,7 +95,6 @@ export const volunteerApi = {
         method: "POST",
         withAuth: true,
         retryOnUnauthorized: false,
-        body: { initialStatus },
       }
     );
   },
@@ -138,14 +136,5 @@ export const volunteerApi = {
         withAuth: true,
       }
     );
-  },
-
-  getUnreadNotificationCount(): Promise<
-    ApiSuccessEnvelope<{ unreadCount: number }>
-  > {
-    return apiRequest<{ unreadCount: number }>("/notifications/unread-count", {
-      method: "GET",
-      withAuth: true,
-    });
   },
 };

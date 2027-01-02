@@ -12,7 +12,13 @@ import type {
   OpportunityStatus,
   TenantCampaignDto,
   TenantOpportunityDto,
+  VolunteerRegistrationMode,
 } from "../types/ngo.types";
+
+const REGISTRATION_MODE_LABELS: Record<VolunteerRegistrationMode, string> = {
+  INSTANT_CONFIRMATION: "Instant Confirmation",
+  NGO_APPROVAL_REQUIRED: "NGO Approval Required",
+};
 
 export function OpportunityManagement() {
   const { activeNgoId } = useNgoWorkspace();
@@ -33,8 +39,12 @@ export function OpportunityManagement() {
   const [isRemote, setIsRemote] = useState(false);
   const [requiredVolunteers, setRequiredVolunteers] = useState("10");
   const [status, setStatus] = useState<OpportunityStatus>("OPEN");
+  const [registrationMode, setRegistrationMode] =
+    useState<VolunteerRegistrationMode>("INSTANT_CONFIRMATION");
   const [saving, setSaving] = useState(false);
   const [formErr, setFormErr] = useState<string | null>(null);
+  const [updatingModeId, setUpdatingModeId] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   const loadData = useCallback(async () => {
     if (!activeNgoId) return;
@@ -81,6 +91,7 @@ export function OpportunityManagement() {
         },
         requiredVolunteers: Math.max(1, Number(requiredVolunteers) || 1),
         status,
+        registrationMode,
       });
       if (res.data?.opportunity) {
         setOpportunities((prev) => [res.data!.opportunity, ...prev]);
@@ -90,6 +101,7 @@ export function OpportunityManagement() {
       setDescription("");
       setSkillsText("");
       setVenue("");
+      setRegistrationMode("INSTANT_CONFIRMATION");
     } catch (err) {
       setFormErr(mapErrorToUserMessage(err));
     } finally {
@@ -99,6 +111,7 @@ export function OpportunityManagement() {
 
   async function toggleStatus(opp: TenantOpportunityDto) {
     if (!activeNgoId) return;
+    setActionError(null);
     const next: OpportunityStatus = opp.status === "OPEN" ? "CLOSED" : "OPEN";
     try {
       await ngoApi.updateOpportunity(activeNgoId, opp._id, { status: next });
@@ -106,7 +119,35 @@ export function OpportunityManagement() {
         prev.map((item) => (item._id === opp._id ? { ...item, status: next } : item))
       );
     } catch (err) {
-      setError(mapErrorToUserMessage(err));
+      setActionError(mapErrorToUserMessage(err));
+    }
+  }
+
+  async function handleModeChange(
+    opp: TenantOpportunityDto,
+    nextMode: VolunteerRegistrationMode
+  ) {
+    if (!activeNgoId || updatingModeId === opp._id) return;
+    const currentMode = opp.registrationMode ?? "INSTANT_CONFIRMATION";
+    if (nextMode === currentMode) return;
+    setUpdatingModeId(opp._id);
+    setActionError(null);
+    try {
+      const res = await ngoApi.updateOpportunity(activeNgoId, opp._id, {
+        registrationMode: nextMode,
+      });
+      const persistedMode = res.data?.opportunity?.registrationMode ?? nextMode;
+      setOpportunities((prev) =>
+        prev.map((item) =>
+          item._id === opp._id
+            ? { ...item, registrationMode: persistedMode }
+            : item
+        )
+      );
+    } catch (err) {
+      setActionError(mapErrorToUserMessage(err));
+    } finally {
+      setUpdatingModeId(null);
     }
   }
 
@@ -114,6 +155,7 @@ export function OpportunityManagement() {
     {
       key: "title",
       header: "Opportunity",
+      cellClassName: "min-w-[160px]",
       render: (o) => (
         <div>
           <p className="font-semibold text-ink-900">{o.title}</p>
@@ -123,6 +165,44 @@ export function OpportunityManagement() {
           </p>
         </div>
       ),
+    },
+    {
+      key: "registrationMode",
+      header: "Registration Mode",
+      cellClassName: "min-w-[195px]",
+      render: (o) => {
+        const mode: VolunteerRegistrationMode =
+          o.registrationMode ?? "INSTANT_CONFIRMATION";
+        const isUpdating = updatingModeId === o._id;
+        return (
+          <div className="flex flex-col gap-1.5">
+            <span
+              className={`inline-flex w-fit items-center whitespace-nowrap rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${
+                mode === "NGO_APPROVAL_REQUIRED"
+                  ? "border-amber-200 bg-amber-50 text-amber-800"
+                  : "border-forest-200 bg-forest-50 text-forest-700"
+              }`}
+            >
+              {REGISTRATION_MODE_LABELS[mode]}
+            </span>
+            <select
+              aria-label={`Registration mode for ${o.title}`}
+              value={mode}
+              disabled={isUpdating}
+              onChange={(e) =>
+                void handleModeChange(
+                  o,
+                  e.target.value as VolunteerRegistrationMode
+                )
+              }
+              className="w-fit max-w-full rounded-lg border border-surface-line bg-surface-soft px-2 py-1 text-xs font-medium text-ink-800 focus:border-forest-600 focus:bg-white focus:outline-none disabled:opacity-60"
+            >
+              <option value="INSTANT_CONFIRMATION">Instant Confirmation</option>
+              <option value="NGO_APPROVAL_REQUIRED">NGO Approval Required</option>
+            </select>
+          </div>
+        );
+      },
     },
     {
       key: "volunteers",
@@ -147,6 +227,11 @@ export function OpportunityManagement() {
 
   return (
     <div className="space-y-5">
+      {actionError && (
+        <div role="alert" className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">
+          {actionError}
+        </div>
+      )}
       <div className="flex justify-end">
         <button
           type="button"
@@ -259,6 +344,26 @@ export function OpportunityManagement() {
               <option value="OPEN">OPEN</option>
               <option value="DRAFT">DRAFT</option>
             </select>
+            <div className="space-y-1">
+              <label
+                htmlFor="opp-registration-mode"
+                className="text-xs font-medium text-ink-600"
+              >
+                Registration Mode
+              </label>
+              <select
+                id="opp-registration-mode"
+                aria-label="Registration Mode"
+                value={registrationMode}
+                onChange={(e) =>
+                  setRegistrationMode(e.target.value as VolunteerRegistrationMode)
+                }
+                className="w-full rounded-xl border border-surface-line bg-surface-soft px-3.5 py-2.5 text-sm"
+              >
+                <option value="INSTANT_CONFIRMATION">Instant Confirmation</option>
+                <option value="NGO_APPROVAL_REQUIRED">NGO Approval Required</option>
+              </select>
+            </div>
             <label className="inline-flex items-center gap-2 text-sm text-ink-700">
               <input
                 type="checkbox"
@@ -287,6 +392,7 @@ export function OpportunityManagement() {
         columns={columns}
         data={opportunities}
         keyExtractor={(o) => o._id}
+        minWidthClassName="min-w-[740px]"
         loading={loading}
         error={error}
         onRetry={() => void loadData()}

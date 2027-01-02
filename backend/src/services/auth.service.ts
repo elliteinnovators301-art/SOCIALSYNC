@@ -1,17 +1,24 @@
+import mongoose, { Types } from "mongoose";
 import type { EnvConfig } from "../config/env";
 import { ERROR_CODES, HTTP_STATUS } from "../constants/httpStatus";
 import { logger } from "../lib/logger";
+import { ConsentRecord } from "../models/ConsentRecord";
 import { User, type IRefreshSession, type IUser } from "../models/User";
-import type { SafeUserDto } from "../types/auth.types";
+import type { AuthenticatedUser, SafeUserDto } from "../types/auth.types";
 import { ApiError } from "../utils/ApiError";
+import { runInTransaction } from "../utils/transaction";
 import type {
+  ChangePasswordDto,
   ForgotPasswordDto,
   LoginDto,
   RegisterDto,
   ResendVerificationDto,
   ResetPasswordDto,
+  UpdateProfileDto,
   VerifyEmailDto,
 } from "../validators/auth.validators";
+import { recordAuditLog, type RecordAuditInput } from "./audit.service";
+import { DATA_PROCESSING_TERMS_POLICY_VERSION } from "./consent.helper";
 import {
   createEmailService,
   type EmailService,
@@ -46,6 +53,7 @@ export interface StoredAuthUser extends IUser {
 export interface AuthUserRepository {
   findByEmailForAuth(email: string): Promise<StoredAuthUser | null>;
   findByIdForAuth(id: string): Promise<StoredAuthUser | null>;
+  findByIdWithPasswordForAuth(id: string): Promise<StoredAuthUser | null>;
   findByRefreshTokenHash(tokenHash: string): Promise<StoredAuthUser | null>;
   findByPasswordResetTokenHash(tokenHash: string): Promise<StoredAuthUser | null>;
   findByEmailVerificationTokenHash(
@@ -101,6 +109,15 @@ export interface AuthUserRepository {
     tokenHash: string,
     now: Date
   ): Promise<StoredAuthUser | null>;
+  updateProfile(
+    userId: string,
+    update: { set: Record<string, unknown>; unset: Record<string, ""> }
+  ): Promise<StoredAuthUser | null>;
+  changePasswordAtomically(
+    userId: string,
+    expectedPasswordHash: string,
+    newPasswordHash: string
+  ): Promise<StoredAuthUser | null>;
 }
 
 const AUTH_SECRET_SELECT =
@@ -116,6 +133,11 @@ export function createMongooseAuthUserRepository(): AuthUserRepository {
     async findByIdForAuth(id) {
       return (await User.findOne({ _id: id, isDeleted: false })
         .select("+refreshSessions")
+        .lean()) as unknown as StoredAuthUser | null;
+    },
+    async findByIdWithPasswordForAuth(id) {
+      return (await User.findOne({ _id: id, isDeleted: false })
+        .select("+passwordHash +refreshSessions")
         .lean()) as unknown as StoredAuthUser | null;
     },
     async findByRefreshTokenHash(tokenHash) {
@@ -357,6 +379,37 @@ export function createMongooseAuthUserRepository(): AuthUserRepository {
         { returnDocument: "after" }
       ).lean()) as unknown as StoredAuthUser | null;
     },
+    async updateProfile(userId, update) {
+      const mongoUpdate: Record<string, unknown> = {};
+      if (Object.keys(update.set).length > 0) mongoUpdate.$set = update.set;
+      if (Object.keys(update.unset).length > 0) mongoUpdate.$unset = update.unset;
+      return (await User.findOneAndUpdate(
+        { _id: userId, isDeleted: false },
+        mongoUpdate,
+        { returnDocument: "after", runValidators: true }
+      ).lean()) as unknown as StoredAuthUser | null;
+    },
+    async changePasswordAtomically(userId, expectedPasswordHash, newPasswordHash) {
+      return (await User.findOneAndUpdate(
+        {
+          _id: userId,
+          passwordHash: expectedPasswordHash,
+          isDeleted: false,
+        },
+        {
+          $set: {
+            passwordHash: newPasswordHash,
+            refreshSessions: [],
+          },
+          $unset: {
+            passwordResetTokenHash: "",
+            passwordResetExpiresAt: "",
+          },
+          $inc: { tokenVersion: 1 },
+        },
+        { returnDocument: "after" }
+      ).lean()) as unknown as StoredAuthUser | null;
+    },
   };
 }
 
@@ -392,6 +445,40 @@ export interface AuthServiceDeps {
   emailService?: EmailService;
   devOutbox?: DevEmailOutbox;
   now?: () => Date;
+  auditLogger?: (input: RecordAuditInput) => Promise<void>;
+  recordRegistrationConsent?: (input: {
+    userId: string;
+    consentedAt: Date;
+    policyVersion: string;
+  }) => Promise<void>;
+}
+
+/**
+ * Best-effort post-commit audit recorder for auth mutations.
+ * Never throws (so an already-committed profile update or password change never
+ * returns a misleading 500 or skips cookie clearing) and never logs sensitive data.
+ */
+async function recordAuthAuditSafe(
+  auditLogger: (input: RecordAuditInput) => Promise<void>,
+  input: RecordAuditInput
+): Promise<void> {
+  try {
+    await auditLogger(input);
+  } catch (err) {
+    logger.error(
+      {
+        event: "auth.audit_log_failed",
+        action: input.action,
+        entityType: input.entityType,
+        ...(typeof input.entityId === "string"
+          ? { entityId: input.entityId }
+          : {}),
+        ...(input.requestId ? { requestId: input.requestId } : {}),
+        errName: err instanceof Error ? err.name : "AuditLogError",
+      },
+      "Post-commit auth audit log write failed"
+    );
+  }
 }
 
 export function createAuthService(deps: AuthServiceDeps) {
@@ -400,6 +487,9 @@ export function createAuthService(deps: AuthServiceDeps) {
   const emailService = deps.emailService ?? createEmailService(env);
   const devOutbox = deps.devOutbox;
   const nowFn = deps.now ?? (() => new Date());
+  const auditLogger = deps.auditLogger ?? recordAuditLog;
+  const usesCustomRepo = Boolean(deps.repo);
+  const recordRegistrationConsent = deps.recordRegistrationConsent;
 
   return {
     repo,
@@ -408,6 +498,13 @@ export function createAuthService(deps: AuthServiceDeps) {
       user: SafeUserDto;
       emailDelivery: { delivered: boolean; provider: string };
     }> {
+      if (dto.acceptTerms !== true) {
+        throw ApiError.badRequest(
+          "You must accept the data processing terms to register",
+          ERROR_CODES.CONSENT_REQUIRED
+        );
+      }
+
       const existing = await repo.findByEmailForAuth(dto.email);
       if (existing) {
         throw ApiError.conflict(
@@ -418,18 +515,79 @@ export function createAuthService(deps: AuthServiceDeps) {
 
       const passwordHash = await hashPassword(dto.password, env.BCRYPT_ROUNDS);
       const rawVerifyToken = generateOpaqueToken(32);
-      const expiresAt = new Date(nowFn().getTime() + env.emailVerificationTtlMs);
+      const now = nowFn();
+      const expiresAt = new Date(now.getTime() + env.emailVerificationTtlMs);
+      const emailVerificationTokenHash = hashOpaqueToken(rawVerifyToken);
 
       let created: StoredAuthUser;
       try {
-        created = await repo.createUser({
-          fullName: dto.fullName,
-          email: dto.email,
-          passwordHash,
-          phone: dto.phone,
-          emailVerificationTokenHash: hashOpaqueToken(rawVerifyToken),
-          emailVerificationExpiresAt: expiresAt,
-        });
+        if (!usesCustomRepo && !recordRegistrationConsent) {
+          // Atomic user + DATA_PROCESSING_TERMS consent creation on MongoDB rs0.
+          const tx = await runInTransaction(
+            () => mongoose.connection.startSession(),
+            async (session) => {
+              const [userDoc] = await User.create(
+                [
+                  {
+                    fullName: dto.fullName,
+                    email: dto.email,
+                    passwordHash,
+                    phone: dto.phone,
+                    role: "DONOR",
+                    accountStatus: "ACTIVE",
+                    emailVerified: false,
+                    emailVerificationTokenHash,
+                    emailVerificationExpiresAt: expiresAt,
+                    tokenVersion: 0,
+                    refreshSessions: [],
+                    isDeleted: false,
+                  },
+                ],
+                { session }
+              );
+              await ConsentRecord.create(
+                [
+                  {
+                    userId: userDoc._id,
+                    consentType: "DATA_PROCESSING_TERMS",
+                    status: "GRANTED",
+                    policyVersion: DATA_PROCESSING_TERMS_POLICY_VERSION,
+                    consentedAt: now,
+                    notes: "Accepted during account registration",
+                  },
+                ],
+                { session }
+              );
+              return userDoc.toObject() as unknown as StoredAuthUser;
+            }
+          );
+          created = tx.value;
+        } else {
+          created = await repo.createUser({
+            fullName: dto.fullName,
+            email: dto.email,
+            passwordHash,
+            phone: dto.phone,
+            emailVerificationTokenHash,
+            emailVerificationExpiresAt: expiresAt,
+          });
+          if (recordRegistrationConsent) {
+            await recordRegistrationConsent({
+              userId: created._id.toString(),
+              consentedAt: now,
+              policyVersion: DATA_PROCESSING_TERMS_POLICY_VERSION,
+            });
+          } else {
+            await ConsentRecord.create({
+              userId: new Types.ObjectId(created._id.toString()),
+              consentType: "DATA_PROCESSING_TERMS",
+              status: "GRANTED",
+              policyVersion: DATA_PROCESSING_TERMS_POLICY_VERSION,
+              consentedAt: now,
+              notes: "Accepted during account registration",
+            });
+          }
+        }
       } catch (err) {
         const code = (err as { code?: number })?.code;
         if (code === 11000) {
@@ -791,6 +949,151 @@ export function createAuthService(deps: AuthServiceDeps) {
         );
       }
       return toSafeUserDto(user);
+    },
+
+    async updateMe(input: {
+      actor: AuthenticatedUser;
+      dto: UpdateProfileDto;
+      requestId?: string;
+      ipAddress?: string;
+    }): Promise<SafeUserDto> {
+      const setFields: Record<string, unknown> = {};
+      const unsetFields: Record<string, ""> = {};
+      const updatedFields: string[] = [];
+
+      if (input.dto.fullName !== undefined) {
+        setFields.fullName = input.dto.fullName;
+        updatedFields.push("fullName");
+      }
+      if (input.dto.phone !== undefined) {
+        if (input.dto.phone === null || input.dto.phone === "") {
+          unsetFields.phone = "";
+        } else {
+          setFields.phone = input.dto.phone;
+        }
+        updatedFields.push("phone");
+      }
+      if (input.dto.avatarUrl !== undefined) {
+        if (input.dto.avatarUrl === null || input.dto.avatarUrl === "") {
+          unsetFields.avatarUrl = "";
+        } else {
+          setFields.avatarUrl = input.dto.avatarUrl;
+        }
+        updatedFields.push("avatarUrl");
+      }
+      if (input.dto.location !== undefined) {
+        for (const key of ["city", "state", "country"] as const) {
+          const val = input.dto.location[key];
+          if (val !== undefined) {
+            if (val === "") {
+              unsetFields[`location.${key}`] = "";
+            } else {
+              setFields[`location.${key}`] = val;
+            }
+            updatedFields.push(`location.${key}`);
+          }
+        }
+      }
+
+      if (updatedFields.length === 0) {
+        return this.getMe(input.actor.id);
+      }
+
+      const updated = await repo.updateProfile(input.actor.id, {
+        set: setFields,
+        unset: unsetFields,
+      });
+      if (!updated) {
+        throw new ApiError(
+          HTTP_STATUS.UNAUTHORIZED,
+          "Authenticated user not found",
+          ERROR_CODES.UNAUTHENTICATED
+        );
+      }
+
+      await recordAuthAuditSafe(auditLogger, {
+        actor: input.actor,
+        action: "USER_PROFILE_UPDATED",
+        entityType: "User",
+        entityId: updated._id.toString(),
+        metadata: { updatedFields },
+        requestId: input.requestId,
+        ipAddress: input.ipAddress,
+      });
+
+      return toSafeUserDto(updated);
+    },
+
+    async changePassword(input: {
+      actor: AuthenticatedUser;
+      dto: ChangePasswordDto;
+      requestId?: string;
+      ipAddress?: string;
+    }): Promise<void> {
+      const user = await repo.findByIdWithPasswordForAuth(input.actor.id);
+      if (!user || user.isDeleted) {
+        throw new ApiError(
+          HTTP_STATUS.UNAUTHORIZED,
+          "Authenticated user not found",
+          ERROR_CODES.UNAUTHENTICATED
+        );
+      }
+
+      const currentMatches = await verifyPassword(
+        input.dto.currentPassword,
+        user.passwordHash
+      );
+      if (!currentMatches) {
+        throw ApiError.badRequest(
+          "Current password is incorrect",
+          ERROR_CODES.VALIDATION_ERROR
+        );
+      }
+
+      const sameAsCurrent = await verifyPassword(
+        input.dto.newPassword,
+        user.passwordHash
+      );
+      if (sameAsCurrent) {
+        throw ApiError.badRequest(
+          "New password must be different from your current password",
+          ERROR_CODES.VALIDATION_ERROR
+        );
+      }
+
+      const newPasswordHash = await hashPassword(
+        input.dto.newPassword,
+        env.BCRYPT_ROUNDS
+      );
+
+      const updated = await repo.changePasswordAtomically(
+        input.actor.id,
+        user.passwordHash,
+        newPasswordHash
+      );
+      if (!updated) {
+        throw ApiError.conflict(
+          "Password was updated concurrently; please sign in again",
+          ERROR_CODES.CONFLICT
+        );
+      }
+
+      devOutbox?.clear(updated.email, "password_reset");
+
+      await recordAuthAuditSafe(auditLogger, {
+        actor: input.actor,
+        action: "USER_PASSWORD_CHANGED",
+        entityType: "User",
+        entityId: updated._id.toString(),
+        metadata: { sessionsRevoked: true },
+        requestId: input.requestId,
+        ipAddress: input.ipAddress,
+      });
+
+      logger.info(
+        { event: "auth.password_changed", userId: updated._id.toString() },
+        "Password changed and all sessions revoked"
+      );
     },
   };
 }

@@ -39,7 +39,7 @@ function attachConnectionListeners(): void {
 }
 
 /**
- * Ensures all 21 approved Mongoose models are registered once on the default
+ * Ensures all 23 approved Mongoose models are registered once on the default
  * connection without calling createIndexes(), syncIndexes(), or creating collections.
  */
 export function registerModels(): number {

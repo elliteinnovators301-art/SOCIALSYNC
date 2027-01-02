@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useState } from "react";
 import { CheckCircle2, ClipboardCheck } from "lucide-react";
+import { ConfirmDecisionModal } from "@/components/common/ConfirmDecisionModal";
 import { DataTable, type DataTableColumn } from "@/components/common/DataTable";
 import { FilterTabs } from "@/components/common/FilterTabs";
 import { StatusBadge } from "@/components/common/StatusBadge";
@@ -38,6 +39,13 @@ export function VolunteerRegistrationsAdmin() {
   const [attNotes, setAttNotes] = useState("");
   const [recording, setRecording] = useState(false);
 
+  const [confirmTransition, setConfirmTransition] = useState<{
+    reg: TenantRegistrationDto;
+    next: "COMPLETED" | "NO_SHOW";
+  } | null>(null);
+  const [transitioning, setTransitioning] = useState(false);
+  const [transitionError, setTransitionError] = useState<string | null>(null);
+
   const loadRegistrations = useCallback(async () => {
     if (!activeNgoId) return;
     setLoading(true);
@@ -71,15 +79,36 @@ export function VolunteerRegistrationsAdmin() {
     setFeedback(null);
     setActionError(null);
     try {
-      const res = await ngoApi.updateRegistrationStatus(activeNgoId, reg._id, next);
-      if (res.data?.registration) {
-        setRegistrations((prev) =>
-          prev.map((r) => (r._id === reg._id ? res.data!.registration : r))
-        );
-      }
+      await ngoApi.updateRegistrationStatus(activeNgoId, reg._id, next);
       setFeedback(`Registration updated to ${next}.`);
+      await loadRegistrations();
     } catch (err) {
       setActionError(mapErrorToUserMessage(err));
+      await loadRegistrations();
+    }
+  }
+
+  async function handleConfirmTransition() {
+    if (!activeNgoId || !confirmTransition || transitioning) return;
+    setTransitioning(true);
+    setTransitionError(null);
+    setFeedback(null);
+    setActionError(null);
+    try {
+      await ngoApi.updateRegistrationStatus(
+        activeNgoId,
+        confirmTransition.reg._id,
+        confirmTransition.next
+      );
+      setFeedback(
+        `Registration for ${confirmTransition.reg.volunteerName ?? "volunteer"} marked ${confirmTransition.next}.`
+      );
+      setConfirmTransition(null);
+      await loadRegistrations();
+    } catch (err) {
+      setTransitionError(mapErrorToUserMessage(err));
+    } finally {
+      setTransitioning(false);
     }
   }
 
@@ -112,9 +141,12 @@ export function VolunteerRegistrationsAdmin() {
       render: (r) => (
         <div className="space-y-0.5 text-xs">
           <p className="font-semibold text-ink-900">
-            User #{r.volunteerUserId.slice(-6)}
+            {r.volunteerName ?? "Volunteer unavailable"}
           </p>
-          <p className="text-ink-500">Shift #{r.shiftId.slice(-6)}</p>
+          <p className="text-ink-500">
+            {r.shiftTitle ?? "Shift unavailable"}
+            {r.opportunityTitle ? ` · ${r.opportunityTitle}` : ""}
+          </p>
         </div>
       ),
     },
@@ -165,7 +197,9 @@ export function VolunteerRegistrationsAdmin() {
         >
           <h3 className="flex items-center gap-2 text-sm font-bold text-ink-900">
             <ClipboardCheck className="h-4 w-4 text-forest-700" />
-            <span>Record Attendance — User #{attTarget.volunteerUserId.slice(-6)}</span>
+            <span>
+              Record Attendance — {attTarget.volunteerName ?? "Volunteer unavailable"}
+            </span>
           </h3>
           <div className="grid gap-3 sm:grid-cols-3">
             <select
@@ -256,12 +290,68 @@ export function VolunteerRegistrationsAdmin() {
                 Attendance
               </button>
             )}
+            {r.status === "APPROVED" && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTransitionError(null);
+                    setConfirmTransition({ reg: r, next: "COMPLETED" });
+                  }}
+                  className="rounded-lg border border-forest-200 bg-forest-50 px-2.5 py-1 text-xs font-semibold text-forest-700 hover:bg-forest-100"
+                >
+                  Complete
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTransitionError(null);
+                    setConfirmTransition({ reg: r, next: "NO_SHOW" });
+                  }}
+                  className="rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1 text-xs font-semibold text-amber-800 hover:bg-amber-100"
+                >
+                  No Show
+                </button>
+              </>
+            )}
           </div>
         )}
       />
 
       {totalPages > 1 && (
         <Pagination page={page} totalPages={totalPages} onPageChange={setPage} />
+      )}
+
+      {confirmTransition && (
+        <ConfirmDecisionModal
+          open={true}
+          title={
+            confirmTransition.next === "COMPLETED"
+              ? "Mark Registration Completed"
+              : "Mark Volunteer No Show"
+          }
+          description={
+            confirmTransition.next === "COMPLETED"
+              ? `Finalize ${confirmTransition.reg.volunteerName ?? "this volunteer"}'s registration as COMPLETED? Completed registrations cannot be reopened.`
+              : `Mark ${confirmTransition.reg.volunteerName ?? "this volunteer"} as NO_SHOW? This terminal status cannot be reverted to APPROVED.`
+          }
+          actionLabel={
+            confirmTransition.next === "COMPLETED"
+              ? "Mark Completed"
+              : "Mark No Show"
+          }
+          tone={confirmTransition.next === "COMPLETED" ? "forest" : "warning"}
+          showNotes={false}
+          isSubmitting={transitioning}
+          error={transitionError}
+          onConfirm={() => void handleConfirmTransition()}
+          onClose={() => {
+            if (!transitioning) {
+              setConfirmTransition(null);
+              setTransitionError(null);
+            }
+          }}
+        />
       )}
     </div>
   );

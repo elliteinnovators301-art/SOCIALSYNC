@@ -103,13 +103,4 @@ export const donorApi = {
       { method: "GET" }
     );
   },
-
-  getUnreadNotificationCount(): Promise<
-    ApiSuccessEnvelope<{ unreadCount: number }>
-  > {
-    return apiRequest<{ unreadCount: number }>("/notifications/unread-count", {
-      method: "GET",
-      withAuth: true,
-    });
-  },
 };

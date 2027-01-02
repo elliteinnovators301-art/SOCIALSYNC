@@ -333,6 +333,7 @@ describe("SmtpEmailService templates, validation & error handling (mocked transp
       authDeps: {
         repo: createStubRepo(),
         emailService: failSvc,
+        recordRegistrationConsent: async () => {},
       },
     });
 
@@ -340,6 +341,7 @@ describe("SmtpEmailService templates, validation & error handling (mocked transp
       fullName: "Reg Test",
       email: "regtest@example.org",
       password: "StrongPassword1!",
+      acceptTerms: true,
     });
     expect(res.status).toBe(201);
     expect(res.body.data.emailDelivery).toEqual({

@@ -1,77 +1,105 @@
 # SOCIALSYNC – Volunteer Management API
 
-**Owner:** Member 4  
-**Collections:** `volunteer_profiles`, `volunteer_opportunities`, `volunteer_shifts`, `volunteer_registrations`, `attendance`, `audit_logs`
+**Collections:** `volunteerProfiles`, `volunteerOpportunities`, `volunteerShifts`, `volunteerRegistrations`, `attendance`, `auditLogs`
+**Source of Truth:** `backend/src/routes/volunteer.routes.ts`, `backend/src/validators/volunteer.validators.ts`, `backend/src/services/volunteer.service.ts`
 
 ---
 
-## 1. Volunteer Profile Endpoints
+## 1. Public Opportunity Discovery
 
-| Method | Endpoint | Auth / Role | Purpose |
+| Method | Endpoint | Auth | Purpose |
 |---|---|---|---|
-| `POST` | `/api/v1/volunteers/profile` | `volunteer` | Create/upsert authenticated volunteer's profile (skills, experience, availability, interests, location, consent flag). |
-| `GET` | `/api/v1/volunteers/profile` | `volunteer` | Retrieve own volunteer profile + verified hours summary. |
-| `PUT` | `/api/v1/volunteers/profile` | `volunteer` | Update own volunteer profile (skills normalized lowercase). |
-| `GET` | `/api/v1/volunteers/history` | `volunteer` | Paginated participation history (upcoming/past shifts + attendance + hours logged). |
+| `GET` | `/api/v1/opportunities` | Public | Paginated list of `OPEN` opportunities (`page`, `limit`, `city`, `skill`, `sortBy`, `sortOrder`). |
+| `GET` | `/api/v1/opportunities/:opportunityId` | Public | Retrieve an `OPEN` opportunity (including `registrationMode`) and its `SCHEDULED` shifts. |
+| `GET` | `/api/v1/opportunities/:opportunityId/shifts` | Public | Retrieve `SCHEDULED` shifts for an `OPEN` opportunity. |
 
-## 2. Volunteer Opportunity Endpoints
+---
 
-### `GET /api/v1/volunteers/opportunities`
-- **Purpose:** Browse open volunteer opportunities with embedded/summary shift slot availability.
-- **Auth / Role:** Public / All (`ngo_admin` can pass `?mine=true` for own opportunities of any status).
-- **Query Params:** `page`, `limit`, `skill`, `city`, `isRemote`, `priority`, `campaignId`, `search`.
-- **Response (`200`):** Paginated list of opportunities.
+## 2. Volunteer Self-Service Endpoints
 
-### `POST /api/v1/volunteers/opportunities`
-- **Purpose:** Create a new volunteer opportunity.
-- **Auth / Role:** `ngo_admin` (`requireVerifiedNgo`).
-- **Body:** `{ title, description, campaignId?, requiredSkills[], preferredSkills[]?, location, priority }`
-- **Response (`201`):** Created opportunity.
+| Method | Endpoint | Permission (Scope) | Purpose |
+|---|---|---|---|
+| `PUT` | `/api/v1/volunteers/me/profile` | `volunteer_profile:manage_self` (`SELF`) | Create or update own volunteer profile. |
+| `GET` | `/api/v1/volunteers/me/profile` | `volunteer_profile:manage_self` (`SELF`) | Retrieve own volunteer profile and `totalVerifiedHours`. |
+| `GET` | `/api/v1/volunteers/me/registrations` | `registration:read_self` (`SELF`) | Paginated list of own registrations (`applicationDate`, `status`). |
+| `GET` | `/api/v1/volunteers/me/attendance` | `attendance:read_self` (`SELF`) | Paginated list of own attendance records. |
+| `POST` | `/api/v1/opportunities/:opportunityId/shifts/:shiftId/register` | `registration:create_self` (`SELF`) | Register/apply for a shift (status strictly server-derived). |
+| `POST` | `/api/v1/volunteers/me/registrations/:registrationId/withdraw` | `registration:create_self` (`SELF`) | Withdraw own `PENDING` or `APPROVED` registration (optional `{ reason? }`). |
 
-### `GET /api/v1/volunteers/opportunities/:id`
-- **Purpose:** Retrieve opportunity details and all associated shifts (with `remainingSlots = capacity - confirmedCount`).
-- **Auth / Role:** Public (for `open` opportunities) / Owner / Moderator.
+### `POST /api/v1/opportunities/:opportunityId/shifts/:shiftId/register`
+- **Request Body:** Must be **empty or `{}`**. `registerShiftSchema` uses `.strict()` and **does not accept `initialStatus`** or any other field.
+- **Owning NGO Verification:** Verifies the owning `NGOProfile` exists with `isDeleted: false` (`404 NOT_FOUND` otherwise) and `verificationStatus === "VERIFIED"` (`403 NGO_NOT_VERIFIED` for `PENDING`, `REJECTED`, or `SUSPENDED` NGOs).
+- **Server-Derived Status:** Reads `opportunity.registrationMode` inside the transaction (missing legacy field defaults to `INSTANT_CONFIRMATION`):
+  - `INSTANT_CONFIRMATION` → creates registration with `status: "APPROVED"`, atomically increments `VolunteerShift.confirmedCount` (guarded by `confirmedCount < maxCapacity`), sets `approvedAt`, and leaves `approvedBy` unset.
+  - `NGO_APPROVAL_REQUIRED` → creates registration with `status: "PENDING"`, leaves `confirmedCount` unchanged, and leaves both `approvedAt` and `approvedBy` unset.
+- **Success (`201 Created`):**
+  - `APPROVED`: `"Registered for volunteer shift"` + `{ registration }`.
+  - `PENDING`: `"Volunteer registration submitted for NGO approval"` + `{ registration }`.
+- **Errors:**
+  - `400 VALIDATION_ERROR` (e.g., client-supplied `initialStatus` or unexpected body field).
+  - `400 INVALID_ID` (malformed ObjectId param).
+  - `401 UNAUTHENTICATED` (missing/invalid token).
+  - `403 INSUFFICIENT_PERMISSION` (caller lacks `registration:create_self`).
+  - `403 NGO_NOT_VERIFIED` (owning NGO is `PENDING`, `REJECTED`, or `SUSPENDED`).
+  - `404 NOT_FOUND` (opportunity not `OPEN`, NGO missing/deleted, or shift not `SCHEDULED`).
+  - `409 CONFLICT` (shift at full capacity in `INSTANT_CONFIRMATION` mode).
+  - `409 DUPLICATE_KEY` (volunteer already has an active `PENDING` or `APPROVED` registration for the shift).
 
-### `PUT /api/v1/volunteers/opportunities/:id`
-- **Purpose:** Edit own opportunity.
-- **Auth / Role:** `ngo_admin` (owner).
+### `POST /api/v1/volunteers/me/registrations/:registrationId/withdraw`
+- **Body (optional):** `{ "reason"?: string }` (max 500 chars, `.strict()`).
+- **Behavior:** Only allows withdrawing the caller's own `PENDING` or `APPROVED` registration. Decrements `confirmedCount` by `1` **only** if prior status was slot-consuming (`APPROVED`).
+- **Errors:** `401`, `403`, `404 NOT_FOUND`, `409 CONFLICT`.
 
-## 3. Shift Management & Atomic Registration Endpoints
+---
 
-### `POST /api/v1/volunteers/opportunities/:opportunityId/shifts`
-- **Purpose:** Create a volunteer shift with positive integer `capacity`.
-- **Auth / Role:** `ngo_admin` (owner).
-- **Body:** `{ title, shiftDate, startTime: "09:00", endTime: "13:00", capacity: 15 }`
-- **Response (`201`):** Created shift (`confirmedCount: 0`).
+## 3. NGO Tenant-Scoped Management Endpoints
 
-### `PUT /api/v1/volunteers/shifts/:shiftId`
-- **Purpose:** Update shift details. Rejects reducing `capacity` below `confirmedCount` (`409 CAPACITY_EXCEEDED`).
-- **Auth / Role:** `ngo_admin` (owner).
+All tenant endpoints require `authenticate` + `resolveTenantContext` (`404 NOT_FOUND` for non-members, suspended/revoked memberships, or missing/deleted NGOs).
 
-### `POST /api/v1/volunteers/shifts/:shiftId/register`
-- **Purpose:** Register the authenticated volunteer for a shift (**overbooking-safe & duplicate-safe**).
-- **Auth / Role:** `volunteer` (CSRF required).
-- **Business Logic:** MongoDB transaction executes atomic conditional increment on `volunteer_shifts` (`confirmedCount < capacity`) and inserts `volunteer_registrations` protected by unique partial index.
-- **Response (`201`):** Registration confirmation + updated shift slots.
-- **Errors:** `401`, `403 FORBIDDEN`, `404 NOT_FOUND`, `409 CAPACITY_EXCEEDED`, `409 DUPLICATE_KEY` (already registered).
+### `POST /api/v1/ngos/:ngoId/opportunities`
+- **Permission:** `opportunity:manage_tenant` (`NGO`)
+- **Body (`.strict()`):**
+  - `campaignId?`: ObjectId belonging to the NGO
+  - `title` (5–160 chars), `description` (10–4000 chars)
+  - `requiredSkills` (string array, max 30)
+  - `location`: `{ city, state, country, venue?, isRemote? }`
+  - `requiredVolunteers` (positive integer)
+  - `status`: `"DRAFT" | "OPEN" | "CLOSED" | "CANCELLED"` (default `"OPEN"`)
+  - **`registrationMode`**: `"INSTANT_CONFIRMATION" | "NGO_APPROVAL_REQUIRED"` (default **`"INSTANT_CONFIRMATION"`**)
+- **Response (`201`):** `{ opportunity }`.
 
-### `DELETE /api/v1/volunteers/shifts/:shiftId/register`
-- **Purpose:** Cancel volunteer's active shift registration and free capacity atomically.
-- **Auth / Role:** `volunteer` (owner).
-- **Body (optional):** `{ "cancelReason": "Schedule conflict" }`
-- **Response (`200`):** Updated registration (`status: 'cancelled'`).
-- **Errors:** `404 NOT_FOUND`, `409 INVALID_STATUS_TRANSITION` (shift already completed/started).
+### `GET /api/v1/ngos/:ngoId/opportunities`
+- **Permission:** `opportunity:manage_tenant` (`NGO`)
+- **Query Params:** `page`, `limit`, `status`, `sortBy`, `sortOrder`.
 
-### `GET /api/v1/volunteers/shifts/:shiftId/registrations`
-- **Purpose:** View registered volunteers for a shift (includes attendance status if recorded).
-- **Auth / Role:** `ngo_admin` (owner) or `moderator`.
+### `PATCH /api/v1/ngos/:ngoId/opportunities/:opportunityId`
+- **Permission:** `opportunity:manage_tenant` (`NGO`)
+- **Body (`.strict()`, at least one field required):**
+  - Optional: `title`, `description`, `requiredSkills`, `requiredVolunteers`, `status`, **`registrationMode`** (`"INSTANT_CONFIRMATION" | "NGO_APPROVAL_REQUIRED"`).
+- **Note:** Updating `registrationMode` affects new registrations only and does not retroactively alter existing registrations.
 
-## 4. Attendance Endpoints
+### `POST /api/v1/ngos/:ngoId/opportunities/:opportunityId/shifts`
+- **Permission:** `opportunity:manage_tenant` (`NGO`)
+- **Body (`.strict()`):** `{ title, startTime, endTime (> startTime), location, maxCapacity (>= 1) }`.
+- **Response (`201`):** `{ shift }` (`confirmedCount: 0`, `status: "SCHEDULED"`).
 
-### `POST /api/v1/volunteers/shifts/:shiftId/attendance`
-- **Purpose:** Record/update attendance for a registered volunteer on an owned shift.
-- **Auth / Role:** `ngo_admin` (owner).
-- **Body:** `{ "registrationId": "...", "status": "present", "hoursLogged": 4, "notes": "Completed morning shift" }`
-- **Validation:** `status` in `['present','absent','late','excused']`; `0 <= hoursLogged <= 24`; updates volunteer's derived `totalVerifiedHours` & `completedShiftsCount` atomically.
-- **Response (`200` / `201`):** Attendance record.
-- **Errors:** `400 VALIDATION_ERROR`, `403 FORBIDDEN`, `404 NOT_FOUND`.
+### `GET /api/v1/ngos/:ngoId/registrations`
+- **Permission:** `registration:manage_tenant` (`NGO`)
+- **Query Params:** `page`, `limit`, `status`, `shiftId`, `sortBy`, `sortOrder`.
+
+### `PATCH /api/v1/ngos/:ngoId/registrations/:registrationId`
+- **Permission:** `registration:manage_tenant` (`NGO`)
+- **Body (`.strict()`):** `{ "status": "APPROVED" | "REJECTED" | "CANCELLED" | "COMPLETED" | "NO_SHOW", "reason"?: string }`.
+- **Approval / Rejection Behavior:**
+  - `PENDING` → `APPROVED`: atomically checks `confirmedCount < maxCapacity` (`409 CONFLICT` if full), increments `confirmedCount` by `1`, sets `approvedBy` (actor) and `approvedAt`.
+  - `PENDING` → `REJECTED`: leaves `confirmedCount` unchanged, sets `cancelledAt` and optional `cancelReason`; allows re-applying later.
+  - `APPROVED` → `REJECTED`/`CANCELLED`: atomically decrements `confirmedCount` by `1`.
+  - `APPROVED` → `COMPLETED`/`NO_SHOW`: keeps `confirmedCount` unchanged (both are slot-consuming).
+  - Transitions out of terminal states (`WITHDRAWN`, `REJECTED`, `CANCELLED`, `COMPLETED`, `NO_SHOW`) are rejected with `409 CONFLICT`.
+- **Errors:** `400 VALIDATION_ERROR`, `401 UNAUTHENTICATED`, `404 NOT_FOUND` (missing registration, non-member, or cross-NGO), `409 CONFLICT` (shift full, concurrent change, or terminal status).
+
+### `POST /api/v1/ngos/:ngoId/registrations/:registrationId/attendance`
+- **Permission:** `attendance:record_tenant` (`NGO`)
+- **Body (`.strict()`):** `{ status: "PRESENT" | "ABSENT" | "LATE" | "EXCUSED", checkInTime?, checkOutTime?, hoursLogged (0..24), notes? }`.
+- **Behavior:** Requires a slot-consuming registration status (`APPROVED`, `COMPLETED`, or `NO_SHOW`; `PENDING` returns `409 CONFLICT`). Increments `VolunteerProfile.totalVerifiedHours` for `PRESENT`/`LATE`. **Never** modifies `VolunteerShift.confirmedCount`.
+- **Errors:** `400 VALIDATION_ERROR`, `401`, `404 NOT_FOUND`, `409 CONFLICT` / `409 DUPLICATE_KEY`.

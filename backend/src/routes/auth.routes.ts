@@ -10,11 +10,13 @@ import { createCsrfProtection } from "../middleware/csrfProtection";
 import { validateRequest } from "../middleware/validate";
 import { createAuthService, type AuthServiceDeps } from "../services/auth.service";
 import {
+  changePasswordSchema,
   forgotPasswordSchema,
   loginSchema,
   registerSchema,
   resendVerificationSchema,
   resetPasswordSchema,
+  updateProfileSchema,
   verifyEmailSchema,
 } from "../validators/auth.validators";
 
@@ -97,6 +99,19 @@ export function createAuthRouter(options: CreateAuthRouterOptions): Router {
     controller.resendVerification
   );
   router.get("/me", authenticate, controller.me);
+  router.patch(
+    "/me",
+    authenticate,
+    validateRequest({ body: updateProfileSchema }),
+    controller.updateMe
+  );
+  router.post(
+    "/change-password",
+    authLimiter,
+    authenticate,
+    validateRequest({ body: changePasswordSchema }),
+    controller.changePassword
+  );
 
   return router;
 }

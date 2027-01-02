@@ -10,6 +10,16 @@ const nextConfig = {
   images: {
     unoptimized: true,
   },
+  async headers() {
+    const noReferrer = [
+      { key: "Referrer-Policy", value: "no-referrer" },
+    ];
+    return [
+      { source: "/invitations/accept", headers: noReferrer },
+      { source: "/accept-invitation", headers: noReferrer },
+      { source: "/login", headers: noReferrer },
+    ];
+  },
   webpack(config) {
     config.resolve.alias = {
       ...config.resolve.alias,

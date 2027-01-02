@@ -69,6 +69,7 @@ export function RegisterForm() {
         fullName: parsed.data.fullName,
         email: parsed.data.email,
         password: parsed.data.password,
+        acceptTerms: parsed.data.acceptTerms,
         ...(parsed.data.phone ? { phone: parsed.data.phone } : {}),
       });
       setResult(data);

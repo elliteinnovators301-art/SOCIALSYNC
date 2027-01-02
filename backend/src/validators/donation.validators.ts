@@ -21,6 +21,18 @@ export const ngoDonationParamsSchema = z.object({
   donationId: objectIdSchema,
 });
 
+export const ngoContributionParamsSchema = z.object({
+  ngoId: objectIdSchema,
+  contributionId: objectIdSchema,
+});
+
+export const updateContributionStatusSchema = z
+  .object({
+    status: z.enum(["IN_TRANSIT", "DELIVERED", "CANCELLED"]),
+    reason: z.string().trim().min(3).max(500).optional(),
+  })
+  .strict();
+
 export const createSandboxDonationSchema = z
   .object({
     amountMinor: z.number().int().positive().max(1_000_000_000),
@@ -93,3 +105,6 @@ export type CreateSandboxDonationDto = z.infer<
 >;
 export type ReverseDonationDto = z.infer<typeof reverseDonationSchema>;
 export type CreateContributionDto = z.infer<typeof createContributionSchema>;
+export type UpdateContributionStatusDto = z.infer<
+  typeof updateContributionStatusSchema
+>;

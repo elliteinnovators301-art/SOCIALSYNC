@@ -13,11 +13,13 @@ import {
   setRefreshCookie,
 } from "../services/token.service";
 import type {
+  ChangePasswordDto,
   ForgotPasswordDto,
   LoginDto,
   RegisterDto,
   ResendVerificationDto,
   ResetPasswordDto,
+  UpdateProfileDto,
   VerifyEmailDto,
 } from "../validators/auth.validators";
 
@@ -243,6 +245,54 @@ export function createAuthController(
           message: "Authenticated user retrieved",
           requestId: req.requestId,
           data: { user },
+        });
+      } catch (err) {
+        next(err);
+      }
+    },
+
+    async updateMe(
+      req: Request,
+      res: Response,
+      next: NextFunction
+    ): Promise<void> {
+      try {
+        const user = await authService.updateMe({
+          actor: req.user!,
+          dto: req.body as UpdateProfileDto,
+          requestId: req.requestId,
+          ipAddress: req.ip,
+        });
+        res.status(HTTP_STATUS.OK).json({
+          success: true,
+          message: "Profile updated successfully",
+          requestId: req.requestId,
+          data: { user },
+        });
+      } catch (err) {
+        next(err);
+      }
+    },
+
+    async changePassword(
+      req: Request,
+      res: Response,
+      next: NextFunction
+    ): Promise<void> {
+      try {
+        await authService.changePassword({
+          actor: req.user!,
+          dto: req.body as ChangePasswordDto,
+          requestId: req.requestId,
+          ipAddress: req.ip,
+        });
+        clearRefreshCookie(res, env);
+        clearCsrfCookie(res, env);
+
+        res.status(HTTP_STATUS.OK).json({
+          success: true,
+          message: "Password changed successfully. Please sign in again.",
+          requestId: req.requestId,
         });
       } catch (err) {
         next(err);

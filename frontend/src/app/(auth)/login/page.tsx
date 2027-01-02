@@ -1,8 +1,13 @@
+import type { Metadata } from "next";
 import { Suspense } from "react";
 import { AuthSplitFrame } from "@/components/public/AuthAndGallery";
 import { AuthLoadingState } from "@/features/auth/components/AuthLoadingState";
 import { GuestOnlyGuard } from "@/features/auth/components/GuestOnlyGuard";
 import { LoginForm } from "@/features/auth/components/LoginForm";
+
+export const metadata: Metadata = {
+  title: "Sign In",
+};
 
 export default function LoginPage() {
   return (

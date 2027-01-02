@@ -1,85 +1,55 @@
 # SOCIALSYNC – Campaign Management API
 
-**Owner:** Member 2  
-**Collections:** `campaigns`, `ngo_profiles`, `audit_logs`, `notifications`
+**Owner:** Member 2
+**Collections:** `campaigns`, `campaignUpdates`, `ngoProfiles`, `consentRecords`, `auditLogs`, `notifications`
+**Document Version:** 1.1.0 *(Reconciled with `campaign.routes.ts` — 2027-01-02)*
 
 ---
 
-## 1. Endpoints (`/api/v1/campaigns`)
+## 1. Public Campaign Discovery
 
-### `POST /api/v1/campaigns`
-- **Purpose:** Create a new campaign in `draft` status.
-- **Auth / Role:** `ngo_admin` (verified NGO required to submit later; drafts allowed).
-- **Body:**
-  ```json
-  {
-    "title": "Winter Blanket Drive 2026",
-    "summary": "Providing 500 thermal blankets to shelter families.",
-    "description": "Full campaign narrative...",
-    "category": "shelter",
-    "currency": "INR",
-    "goalAmountMinor": 50000000,
-    "location": { "city": "Kochi", "state": "Kerala", "country": "India" },
-    "startDate": "2026-12-01T00:00:00.000Z",
-    "deadline": "2027-01-31T23:59:59.000Z",
-    "images": [{ "url": "/uploads/campaigns/blankets.jpg", "altText": "Blankets", "isCover": true }]
-  }
-  ```
-- **Validation:** `goalAmountMinor` positive integer; `deadline > startDate`; max 5 images; `currency` ISO 4217.
-- **Response (`201`):** Created campaign document (`status: 'draft'`, auto-generated unique `slug`).
-- **Errors:** `400 VALIDATION_ERROR`, `401`, `403 FORBIDDEN`.
-
-### `GET /api/v1/campaigns`
-- **Purpose:** List campaigns with filtering, search, sorting, and pagination.
-- **Auth / Role:** Public (optional auth).
-  - Public / `donor` / `volunteer`: returns **only** `active` and `completed` campaigns.
-  - `ngo_admin` with `?mine=true`: returns **all statuses** for own `ngoProfileId`.
-  - `moderator`: can filter across any status.
-- **Query Params:** `page`, `limit`, `search`, `category`, `city`, `status`, `mine`, `sortBy` (`createdAt` | `deadline` | `totalRaisedMinor` | `goalAmountMinor`), `sortOrder`.
-- **Response (`200`):** Paginated list with derived `progressPercentage` and `remainingFundsMinor`.
-
-### `GET /api/v1/campaigns/:id`
-- **Purpose:** Retrieve campaign details by ObjectId or slug.
-- **Auth / Role:** Public (non-public statuses restricted to owning `ngo_admin` or `moderator`).
-- **Response (`200`):** Campaign + verified NGO summary + derived financials (`totalRaisedMinor`, `totalSpentMinor`, `remainingFundsMinor`, `progressPercentage`, `donorCount`).
-- **Errors:** `400 INVALID_ID`, `404 NOT_FOUND`.
-
-### `PUT /api/v1/campaigns/:id`
-- **Purpose:** Update campaign details.
-- **Auth / Role:** `ngo_admin` (owner).
-- **Rules:** `goalAmountMinor` cannot be lowered below `totalRaisedMinor`; `currency` immutable once donations exist; editing `active` campaign allows safe metadata updates only.
-- **Response (`200`):** Updated campaign.
-- **Errors:** `400 VALIDATION_ERROR`, `403 FORBIDDEN`, `404 NOT_FOUND`, `409 CONFLICT`.
-
-### `POST /api/v1/campaigns/:id/submit`
-- **Purpose:** Transition `draft` or `rejected` campaign to `pending_approval` for Moderator review.
-- **Auth / Role:** `ngo_admin` (`requireVerifiedNgo`, owner).
-- **Response (`200`):** Campaign with `status: 'pending_approval'`, `submittedAt`.
-- **Errors:** `403 NGO_NOT_VERIFIED`, `409 INVALID_STATUS_TRANSITION`.
-
-### `PATCH /api/v1/campaigns/:id/status`
-- **Purpose:** Owner lifecycle transitions (`approved -> active`, `active -> completed`, `* -> cancelled`). *(Cannot self-approve!)*
-- **Auth / Role:** `ngo_admin` (owner).
-- **Body:** `{ "status": "active", "reason": "Launching drive" }`
-- **Response (`200`):** Updated campaign.
-- **Errors:** `403 FORBIDDEN`, `409 INVALID_STATUS_TRANSITION`.
-
-### `DELETE /api/v1/campaigns/:id`
-- **Purpose:** Hard-delete `draft` campaign with zero donations/expenses; otherwise soft-archives (`status: 'cancelled'`, `isDeleted: true`).
-- **Auth / Role:** `ngo_admin` (owner) or `moderator`.
-- **Response (`200`):** `{ "deleted": true, "mode": "hard" | "archived" }`.
-- **Errors:** `403 FORBIDDEN`, `404 NOT_FOUND`.
+| Method | Endpoint | Auth | Purpose |
+|---|---|---|---|
+| `GET` | `/api/v1/campaigns` | Public | List public campaigns (`APPROVED` / `ACTIVE` / `COMPLETED` only) with pagination and filters (`category`, `city`, `search`, `ngoProfileId`). |
+| `GET` | `/api/v1/campaigns/:campaignId` | Public | Retrieve public campaign details (includes verified NGO summary, derived financials, and published updates). |
 
 ---
 
-## 2. Allowed Campaign Status Transitions
+## 2. Tenant-Scoped Campaign Management (`/api/v1/ngos/:ngoId/campaigns`)
+
+All tenant routes require authentication, live `NGOMembership` via `resolveTenantContext`, and NGO-scoped permission checks.
+
+| Method | Endpoint | Permission / Guard | Purpose |
+|---|---|---|---|
+| `POST` | `/api/v1/ngos/:ngoId/campaigns` | `CAMPAIGN_CREATE` | Create campaign in `DRAFT` status (`goalAmountMinor` safe integer + ISO 4217 `currency`, max 5 images). |
+| `GET` | `/api/v1/ngos/:ngoId/campaigns` | `CAMPAIGN_READ_TENANT` | List tenant campaigns across all statuses (`status`, `category` filters + pagination). |
+| `GET` | `/api/v1/ngos/:ngoId/campaigns/:campaignId` | `CAMPAIGN_READ_TENANT` | Retrieve single tenant campaign (including moderation history). |
+| `PATCH` | `/api/v1/ngos/:ngoId/campaigns/:campaignId` | `CAMPAIGN_UPDATE` | Update permitted campaign fields (`goalAmountMinor` cannot drop below `totalRaisedMinor`). |
+| `POST` | `/api/v1/ngos/:ngoId/campaigns/:campaignId/submit` | `requireVerifiedNgo` + `CAMPAIGN_SUBMIT` | Submit `DRAFT`/`REJECTED` campaign to `PENDING_APPROVAL`. |
+| `POST` | `/api/v1/ngos/:ngoId/campaigns/:campaignId/publish` | `requireVerifiedNgo` + `CAMPAIGN_UPDATE` | Transition `APPROVED` campaign to `ACTIVE`. |
+| `POST` | `/api/v1/ngos/:ngoId/campaigns/:campaignId/close` | `CAMPAIGN_CANCEL` | Transition campaign to `COMPLETED` or `CANCELLED`. |
+| `POST` | `/api/v1/ngos/:ngoId/campaigns/:campaignId/updates` | `CAMPAIGN_UPDATE_CREATE` | Publish progress update (`consentRecordIds` validated server-side as active `GRANTED`, campaign-matched, publication/display consents). |
+
+---
+
+## 3. Platform Moderation (`/api/v1/moderation/campaigns`)
+
+| Method | Endpoint | Auth / Permission | Purpose |
+|---|---|---|---|
+| `GET` | `/api/v1/moderation/campaigns` | `MODERATOR` / `PLATFORM_ADMIN` (`CAMPAIGN_READ_ANY`) | List campaigns for moderation review (filterable by `status`, `category`). |
+| `GET` | `/api/v1/moderation/campaigns/:campaignId` | `MODERATOR` / `PLATFORM_ADMIN` (`CAMPAIGN_READ_ANY`) | Retrieve campaign details and NGO verification context for review. |
+| `POST` | `/api/v1/moderation/campaigns/:campaignId/decide` | `MODERATOR` / `PLATFORM_ADMIN` (`CAMPAIGN_MODERATE`) | Approve or reject `PENDING_APPROVAL` campaign (separation of duties enforced; writes `moderationHistory`, `auditLogs`, and `CAMPAIGN_STATUS` notification). |
+
+---
+
+## 4. Allowed Campaign Status Transitions
 
 ```text
-draft ─────────────► pending_approval ──► approved ──► active ──► completed
+DRAFT ─────────────► PENDING_APPROVAL ──► APPROVED ──► ACTIVE ──► COMPLETED
   │                       │                  │           │
   │                       ▼                  │           │
-  │                   rejected ──► draft     │           │
-  │                       └──► pending_approval          │
-  └──────────────────────────────────────────┴───────────┴──► cancelled
+  │                   REJECTED ──► DRAFT     │           │
+  │                       └──► PENDING_APPROVAL          │
+  └──────────────────────────────────────────┴───────────┴──► CANCELLED
 ```
-*(Only `moderator` can perform `pending_approval -> approved | rejected` via `/api/v1/moderation/campaigns/:id/*`.)*
+*(Only `MODERATOR` / `PLATFORM_ADMIN` may transition `PENDING_APPROVAL -> APPROVED | REJECTED` via `POST /api/v1/moderation/campaigns/:campaignId/decide`.)*

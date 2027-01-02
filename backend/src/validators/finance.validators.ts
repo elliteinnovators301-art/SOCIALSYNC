@@ -5,6 +5,7 @@ import {
   EXPENSE_CATEGORIES,
   EXPENSE_VERIFICATION_STATUSES,
   IMPACT_REPORT_STATUSES,
+  NOTIFICATION_TYPES,
 } from "../constants/enums";
 import { paginationQuerySchema } from "../utils/pagination";
 import { isValidObjectIdString } from "../utils/tenantQuery";
@@ -156,9 +157,14 @@ export const listModerationImpactReportsQuerySchema =
     verificationStatus: z.enum(["PENDING", "VERIFIED", "REJECTED"]).optional(),
   });
 
-export const listNotificationsQuerySchema = paginationQuerySchema.extend({
-  isRead: z.enum(["true", "false"]).optional(),
-});
+export const listNotificationsQuerySchema = paginationQuerySchema
+  .extend({
+    isRead: z.enum(["true", "false"]).optional(),
+    type: z.enum(NOTIFICATION_TYPES).optional(),
+  })
+  .strict();
+
+export const emptyNotificationActionBodySchema = z.object({}).strict().optional();
 
 export const createConsentSchema = z
   .object({
@@ -173,6 +179,13 @@ export const createConsentSchema = z
 export const createBeneficiaryConsentSchema = createConsentSchema.extend({
   subjectUserId: objectIdSchema,
 });
+
+export const listCampaignConsentsQuerySchema = paginationQuerySchema
+  .extend({
+    consentType: z.enum(CONSENT_TYPES).optional(),
+    status: z.enum(CONSENT_STATUSES).optional(),
+  })
+  .strict();
 
 export type CreateExpenseDto = z.infer<typeof createExpenseSchema>;
 export type VoidExpenseDto = z.infer<typeof voidExpenseSchema>;

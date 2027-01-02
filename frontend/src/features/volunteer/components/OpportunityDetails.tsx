@@ -48,6 +48,7 @@ export function OpportunityDetails({ opportunityId }: OpportunityDetailsProps) {
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
+  const [successTone, setSuccessTone] = useState<"APPROVED" | "PENDING">("APPROVED");
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -116,22 +117,30 @@ export function OpportunityDetails({ opportunityId }: OpportunityDetailsProps) {
     try {
       const res = await volunteerApi.registerForShift(
         opportunity._id,
-        selectedShift._id,
-        "APPROVED"
+        selectedShift._id
       );
-      if (res.data?.registration) {
-        setMyRegistrations((prev) => [res.data!.registration, ...prev]);
-        setShifts((prev) =>
-          prev.map((s) =>
-            s._id === selectedShift._id
-              ? { ...s, confirmedCount: s.confirmedCount + 1 }
-              : s
-          )
-        );
+      const created = res.data?.registration;
+      if (created) {
+        setMyRegistrations((prev) => [created, ...prev]);
+        if (created.status === "APPROVED") {
+          setShifts((prev) =>
+            prev.map((s) =>
+              s._id === selectedShift._id
+                ? { ...s, confirmedCount: s.confirmedCount + 1 }
+                : s
+            )
+          );
+          setSuccessTone("APPROVED");
+          setSuccessMessage(
+            `You are registered for "${selectedShift.title}". View or manage it anytime under My Registrations.`
+          );
+        } else {
+          setSuccessTone("PENDING");
+          setSuccessMessage(
+            `Your application for "${selectedShift.title}" is pending NGO approval. Your slot will be confirmed once approved.`
+          );
+        }
       }
-      setSuccessMessage(
-        `You are registered for "${selectedShift.title}". View or manage it anytime under My Registrations.`
-      );
       setSelectedShift(null);
     } catch (err) {
       setSubmitError(mapErrorToUserMessage(err));
@@ -171,6 +180,9 @@ export function OpportunityDetails({ opportunityId }: OpportunityDetailsProps) {
     );
   }
 
+  const registrationMode = opportunity.registrationMode ?? "INSTANT_CONFIRMATION";
+  const requiresApproval = registrationMode === "NGO_APPROVAL_REQUIRED";
+
   return (
     <div className="space-y-6">
       <Link
@@ -184,11 +196,17 @@ export function OpportunityDetails({ opportunityId }: OpportunityDetailsProps) {
       {successMessage && (
         <div
           role="status"
-          className="flex flex-col gap-3 rounded-2xl border border-forest-200 bg-forest-50 p-4 text-sm text-forest-900 sm:flex-row sm:items-center sm:justify-between"
+          className={`flex flex-col gap-3 rounded-2xl border p-4 text-sm sm:flex-row sm:items-center sm:justify-between ${
+            successTone === "PENDING"
+              ? "border-amber-200 bg-amber-50 text-amber-900"
+              : "border-forest-200 bg-forest-50 text-forest-900"
+          }`}
         >
           <div className="flex items-start gap-2.5">
             <CheckCircle2
-              className="mt-0.5 h-5 w-5 shrink-0 text-forest-600"
+              className={`mt-0.5 h-5 w-5 shrink-0 ${
+                successTone === "PENDING" ? "text-amber-600" : "text-forest-600"
+              }`}
               aria-hidden="true"
             />
             <span>{successMessage}</span>
@@ -208,6 +226,15 @@ export function OpportunityDetails({ opportunityId }: OpportunityDetailsProps) {
           <div className="space-y-2 max-w-3xl">
             <div className="flex flex-wrap items-center gap-2">
               <StatusBadge status={opportunity.status} />
+              <span
+                className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-semibold ${
+                  requiresApproval
+                    ? "border-amber-200 bg-amber-50 text-amber-800"
+                    : "border-forest-200 bg-forest-50 text-forest-700"
+                }`}
+              >
+                {requiresApproval ? "NGO Approval Required" : "Instant Confirmation"}
+              </span>
               {opportunity.location.isRemote && (
                 <span className="inline-flex items-center gap-1 rounded-full border border-tealbrand-100 bg-tealbrand-50 px-2.5 py-0.5 text-xs font-semibold text-tealbrand-700">
                   <Globe className="h-3.5 w-3.5" aria-hidden="true" />
@@ -233,6 +260,18 @@ export function OpportunityDetails({ opportunityId }: OpportunityDetailsProps) {
 
         <p className="text-sm leading-relaxed text-ink-700 whitespace-pre-line">
           {opportunity.description}
+        </p>
+
+        <p
+          className={`rounded-xl border px-4 py-2.5 text-xs leading-relaxed ${
+            requiresApproval
+              ? "border-amber-200 bg-amber-50/70 text-amber-900"
+              : "border-forest-200 bg-forest-50/70 text-forest-900"
+          }`}
+        >
+          {requiresApproval
+            ? "NGO approval is required for this opportunity. Submitting an application does not reserve a shift slot until an NGO administrator approves it."
+            : "Instant confirmation is enabled for this opportunity. Your shift slot is reserved immediately upon registration."}
         </p>
 
         <div className="grid gap-4 rounded-2xl border border-surface-line bg-surface-soft p-4 sm:grid-cols-3 text-sm">
@@ -402,7 +441,14 @@ export function OpportunityDetails({ opportunityId }: OpportunityDetailsProps) {
                       </p>
                     </div>
                     {existingReg ? (
-                      <StatusBadge status={existingReg.status} label="Registered" />
+                      <StatusBadge
+                        status={existingReg.status}
+                        label={
+                          existingReg.status === "PENDING"
+                            ? "Pending Approval"
+                            : "Registered"
+                        }
+                      />
                     ) : isFull ? (
                       <StatusBadge status="CANCELLED" label="Full Capacity" />
                     ) : (
@@ -435,6 +481,7 @@ export function OpportunityDetails({ opportunityId }: OpportunityDetailsProps) {
                     </div>
                     <ProgressBar
                       percent={fillPercent}
+                      label={`${shift.title} volunteer capacity: ${shift.confirmedCount} of ${shift.maxCapacity} confirmed`}
                       tone={isFull ? "coral" : "forest"}
                     />
                   </div>
@@ -464,7 +511,7 @@ export function OpportunityDetails({ opportunityId }: OpportunityDetailsProps) {
                         }}
                         className="inline-flex w-full items-center justify-center rounded-xl bg-forest-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-forest-700"
                       >
-                        Register for Shift
+                        {requiresApproval ? "Apply for Shift" : "Register for Shift"}
                       </button>
                     )}
                   </div>
@@ -478,9 +525,19 @@ export function OpportunityDetails({ opportunityId }: OpportunityDetailsProps) {
       {selectedShift && (
         <ConfirmDecisionModal
           open={Boolean(selectedShift)}
-          title="Confirm Shift Registration"
-          description={`Reserve a volunteer slot for "${selectedShift.title}" at ${selectedShift.location}? You can withdraw later from My Registrations if your plans change.`}
-          actionLabel="Confirm Registration"
+          title={
+            requiresApproval
+              ? "Confirm Shift Application"
+              : "Confirm Shift Registration"
+          }
+          description={
+            requiresApproval
+              ? `Submit a volunteer application for "${selectedShift.title}" at ${selectedShift.location}? Your slot will be confirmed once the NGO approves your application.`
+              : `Reserve a volunteer slot for "${selectedShift.title}" at ${selectedShift.location}? You can withdraw later from My Registrations if your plans change.`
+          }
+          actionLabel={
+            requiresApproval ? "Submit Application" : "Confirm Registration"
+          }
           cancelLabel="Keep Browsing"
           tone="forest"
           showNotes={false}

@@ -17,8 +17,10 @@ import {
   listMyDonationsQuerySchema,
   listTenantContributionsQuerySchema,
   listTenantDonationsQuerySchema,
+  ngoContributionParamsSchema,
   ngoDonationParamsSchema,
   reverseDonationSchema,
+  updateContributionStatusSchema,
 } from "../validators/donation.validators";
 import { ngoIdParamSchema } from "../validators/ngo.validators";
 
@@ -75,6 +77,15 @@ export function createDonationRouter(
   );
 
   // Tenant-scoped donation reads (anonymous donor identities masked)
+  router.get(
+    "/ngos/:ngoId/donations/eligible-options",
+    options.authenticate,
+    resolveTenant,
+    requirePermission(PERMISSIONS.FULFILLMENT_MANAGE_TENANT, "NGO"),
+    validateRequest({ params: ngoIdParamSchema }),
+    controller.listEligibleDonationOptions
+  );
+
   router.get(
     "/ngos/:ngoId/donations",
     options.authenticate,
@@ -141,6 +152,18 @@ export function createDonationRouter(
       query: listTenantContributionsQuerySchema,
     }),
     controller.listTenantContributions
+  );
+
+  router.patch(
+    "/ngos/:ngoId/contributions/:contributionId/status",
+    options.authenticate,
+    resolveTenant,
+    requirePermission(PERMISSIONS.FULFILLMENT_MANAGE_TENANT, "NGO"),
+    validateRequest({
+      params: ngoContributionParamsSchema,
+      body: updateContributionStatusSchema,
+    }),
+    controller.updateContributionStatus
   );
 
   return router;

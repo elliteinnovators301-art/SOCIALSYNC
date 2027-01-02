@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useState } from "react";
 import { Loader2, Plus, Send } from "lucide-react";
 import { DataTable, type DataTableColumn } from "@/components/common/DataTable";
 import { StatusBadge } from "@/components/common/StatusBadge";
+import { CampaignConsentsPanel } from "@/features/consents/components/CampaignConsentsPanel";
 import { mapErrorToUserMessage } from "@/lib/api/api-client";
 import { formatMinorCurrency, formatShortDate } from "@/lib/format";
 import { useNgoWorkspace } from "../context/NgoWorkspaceContext";
@@ -11,7 +12,13 @@ import { ngoApi } from "../services/ngo.api";
 import type { TenantCampaignDto, TenantImpactReportDto } from "../types/ngo.types";
 
 export function ImpactReporting() {
-  const { activeNgoId } = useNgoWorkspace();
+  const { activeNgoId, memberships } = useNgoWorkspace();
+  const activeRole =
+    memberships.find((m) => m.ngoProfileId === activeNgoId)?.role ?? null;
+  const canManageConsents =
+    activeRole === "NGO_OWNER" ||
+    activeRole === "NGO_ADMIN" ||
+    activeRole === "CAMPAIGN_MANAGER";
   const [reports, setReports] = useState<TenantImpactReportDto[]>([]);
   const [campaigns, setCampaigns] = useState<TenantCampaignDto[]>([]);
   const [loading, setLoading] = useState(true);
@@ -20,6 +27,7 @@ export function ImpactReporting() {
 
   const [showForm, setShowForm] = useState(false);
   const [campaignId, setCampaignId] = useState("");
+  const [selectedConsentIds, setSelectedConsentIds] = useState<string[]>([]);
   const [title, setTitle] = useState("");
   const [beneficiariesReached, setBeneficiariesReached] = useState("100");
   const [outcomesAchieved, setOutcomesAchieved] = useState("");
@@ -67,6 +75,9 @@ export function ImpactReporting() {
         resourcesDistributed: [],
         outcomesAchieved: outcomesAchieved.trim(),
         supportingEvidenceUrls: [],
+        ...(selectedConsentIds.length > 0
+          ? { consentRecordIds: selectedConsentIds }
+          : {}),
         reportingPeriodStart: new Date(periodStart).toISOString(),
         reportingPeriodEnd: new Date(periodEnd).toISOString(),
         currency: "INR",
@@ -76,6 +87,7 @@ export function ImpactReporting() {
       setShowForm(false);
       setTitle("");
       setOutcomesAchieved("");
+      setSelectedConsentIds([]);
       setFeedback("Impact report draft created.");
       await loadData();
     } catch (err) {
@@ -167,7 +179,10 @@ export function ImpactReporting() {
             <select
               required
               value={campaignId}
-              onChange={(e) => setCampaignId(e.target.value)}
+              onChange={(e) => {
+                setCampaignId(e.target.value);
+                setSelectedConsentIds([]);
+              }}
               aria-label="Campaign"
               className="rounded-xl border border-surface-line bg-surface-soft px-3.5 py-2.5 text-sm"
             >
@@ -249,6 +264,26 @@ export function ImpactReporting() {
             </button>
           </div>
         </form>
+      )}
+
+      {canManageConsents && activeNgoId && campaignId && (
+        <CampaignConsentsPanel
+          campaignId={campaignId}
+          ngoId={activeNgoId}
+          allowRecord={true}
+          selectedConsentIds={showForm ? selectedConsentIds : undefined}
+          onToggleSelectConsentId={
+            showForm
+              ? (id) =>
+                  setSelectedConsentIds((prev) =>
+                    prev.includes(id)
+                      ? prev.filter((item) => item !== id)
+                      : [...prev, id]
+                  )
+              : undefined
+          }
+          title="Beneficiary Consents for Selected Campaign"
+        />
       )}
 
       <DataTable

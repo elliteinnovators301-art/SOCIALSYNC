@@ -152,6 +152,14 @@ export function createVolunteerRouter(
     controller.createShift
   );
   router.get(
+    "/ngos/:ngoId/opportunities/:opportunityId/shifts",
+    options.authenticate,
+    resolveTenant,
+    requirePermission(PERMISSIONS.OPPORTUNITY_MANAGE_TENANT, "NGO"),
+    validateRequest({ params: ngoOpportunityParamsSchema }),
+    controller.listTenantOpportunityShifts
+  );
+  router.get(
     "/ngos/:ngoId/registrations",
     options.authenticate,
     resolveTenant,

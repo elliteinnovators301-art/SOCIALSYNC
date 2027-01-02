@@ -285,6 +285,10 @@ export function createNgoController(ngoService: NgoService) {
             typeof req.query.accountStatus === "string"
               ? (req.query.accountStatus as AccountStatus)
               : undefined,
+          search:
+            typeof req.query.search === "string" && req.query.search.trim()
+              ? req.query.search.trim()
+              : undefined,
         });
         res.status(HTTP_STATUS.OK).json({
           success: true,
@@ -355,6 +359,26 @@ export function createNgoController(ngoService: NgoService) {
             typeof req.query.ngoProfileId === "string"
               ? req.query.ngoProfileId
               : undefined,
+          actorUserId:
+            typeof req.query.actorUserId === "string"
+              ? req.query.actorUserId
+              : undefined,
+          entityId:
+            typeof req.query.entityId === "string"
+              ? req.query.entityId
+              : undefined,
+          fromDate:
+            req.query.fromDate instanceof Date
+              ? req.query.fromDate
+              : typeof req.query.fromDate === "string" && req.query.fromDate
+                ? new Date(req.query.fromDate)
+                : undefined,
+          toDate:
+            req.query.toDate instanceof Date
+              ? req.query.toDate
+              : typeof req.query.toDate === "string" && req.query.toDate
+                ? new Date(req.query.toDate)
+                : undefined,
         });
         res.status(HTTP_STATUS.OK).json({
           success: true,

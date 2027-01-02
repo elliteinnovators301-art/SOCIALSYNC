@@ -98,7 +98,75 @@ export const resetPasswordFormSchema = z
     path: ["confirmPassword"],
   });
 
+export function isSafeAvatarUrlOrPath(value: string): boolean {
+  const trimmed = value.trim();
+  if (!trimmed) return true;
+  if (trimmed.length > 500) return false;
+  if (/[\u0000-\u001F\u007F]/.test(trimmed)) return false;
+  if (trimmed.startsWith("/uploads/")) {
+    if (trimmed.includes("\\") || trimmed.includes("..")) return false;
+    const rest = trimmed.slice("/uploads/".length);
+    if (!rest || rest.startsWith("/")) return false;
+    return /^[A-Za-z0-9._\-/]+$/.test(rest);
+  }
+  if (trimmed.startsWith("//") || trimmed.startsWith("/")) return false;
+  try {
+    const parsed = new URL(trimmed);
+    return (
+      (parsed.protocol === "https:" || parsed.protocol === "http:") &&
+      Boolean(parsed.hostname)
+    );
+  } catch {
+    return false;
+  }
+}
+
+export const profileFormSchema = z.object({
+  fullName: z
+    .string()
+    .trim()
+    .min(2, "Full name must be at least 2 characters")
+    .max(120, "Full name must be at most 120 characters"),
+  phone: z
+    .string()
+    .trim()
+    .refine(
+      (v) => !v || (v.length >= 5 && v.length <= 24),
+      "Phone number must be between 5 and 24 characters"
+    ),
+  avatarUrl: z
+    .string()
+    .trim()
+    .refine(
+      isSafeAvatarUrlOrPath,
+      "Avatar URL must be a valid http(s) URL or a safe /uploads/ path"
+    ),
+  city: z.string().trim().max(80, "City must be at most 80 characters"),
+  state: z.string().trim().max(80, "State must be at most 80 characters"),
+  country: z.string().trim().max(80, "Country must be at most 80 characters"),
+});
+
+export const changePasswordFormSchema = z
+  .object({
+    currentPassword: z
+      .string()
+      .min(1, "Current password is required")
+      .max(PASSWORD_MAX_LENGTH, "Current password is too long"),
+    newPassword: passwordPolicySchema,
+    confirmPassword: z.string().min(1, "Please confirm your new password"),
+  })
+  .refine((data) => data.newPassword === data.confirmPassword, {
+    message: "Passwords do not match",
+    path: ["confirmPassword"],
+  })
+  .refine((data) => data.currentPassword !== data.newPassword, {
+    message: "New password must be different from your current password",
+    path: ["newPassword"],
+  });
+
 export type LoginFormValues = z.infer<typeof loginFormSchema>;
 export type RegisterFormValues = z.infer<typeof registerFormSchema>;
 export type ForgotPasswordFormValues = z.infer<typeof forgotPasswordFormSchema>;
 export type ResetPasswordFormValues = z.infer<typeof resetPasswordFormSchema>;
+export type ProfileFormValues = z.infer<typeof profileFormSchema>;
+export type ChangePasswordFormValues = z.infer<typeof changePasswordFormSchema>;

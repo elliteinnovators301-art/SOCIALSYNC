@@ -84,6 +84,14 @@ auditLogSchema.index(
   { action: 1, timestamp: -1 },
   { name: "idx_auditLogs_action_timestamp" }
 );
+auditLogSchema.index(
+  { timestamp: -1 },
+  { name: "idx_auditLogs_timestamp_desc" }
+);
+auditLogSchema.index(
+  { "metadata.ngoProfileId": 1, timestamp: -1 },
+  { name: "idx_auditLogs_ngo_timestamp" }
+);
 
 /**
  * M-03 Immutability safeguard: audit logs are append-only historical records.

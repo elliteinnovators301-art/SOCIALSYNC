@@ -1,5 +1,6 @@
 import { Types, type ClientSession } from "mongoose";
 import { AuditLog, type IAuditLog } from "../models/AuditLog";
+import { User } from "../models/User";
 import type { AuthenticatedUser } from "../types/auth.types";
 import type { TenantScope } from "../types/authz.types";
 import {
@@ -57,6 +58,7 @@ function sanitizeMetadata(input: unknown, depth = 0): unknown {
 export interface SafeAuditLogDto {
   id: string;
   actorUserId?: string;
+  actorName?: string;
   actorRole?: string;
   action: string;
   entityType: string;
@@ -69,22 +71,50 @@ export interface SafeAuditLogDto {
 
 function toSafeAuditDto(
   doc: IAuditLog & { _id: { toString(): string } },
-  includeSensitivePlatformFields: boolean
+  includeSensitivePlatformFields: boolean,
+  actorNameMap?: Map<string, string>
 ): SafeAuditLogDto {
+  const actorIdStr = doc.actorUserId ? doc.actorUserId.toString() : undefined;
+  const rawMeta = { ...((doc.metadata ?? {}) as Record<string, unknown>) };
+  // Redact free-text moderation/admin reasons from API wire payloads while preserving presence flag.
+  if ("reason" in rawMeta && rawMeta.reason !== undefined && rawMeta.reason !== null) {
+    rawMeta.hasReason = true;
+    rawMeta.reason = "[REDACTED]";
+  }
   return {
     id: doc._id.toString(),
-    ...(doc.actorUserId ? { actorUserId: doc.actorUserId.toString() } : {}),
+    ...(actorIdStr ? { actorUserId: actorIdStr } : {}),
+    ...(actorIdStr && actorNameMap
+      ? { actorName: actorNameMap.get(actorIdStr) ?? "Deleted User" }
+      : {}),
     ...(doc.actorRole ? { actorRole: doc.actorRole } : {}),
     action: doc.action,
     entityType: doc.entityType,
     ...(doc.entityId ? { entityId: doc.entityId.toString() } : {}),
     timestamp: doc.timestamp,
-    metadata: (doc.metadata ?? {}) as Record<string, unknown>,
+    metadata: rawMeta,
     ...(doc.requestId ? { requestId: doc.requestId } : {}),
     ...(includeSensitivePlatformFields && doc.ipAddress
       ? { ipAddress: doc.ipAddress }
       : {}),
   };
+}
+
+async function resolveActorNames(
+  rows: Array<{ actorUserId?: Types.ObjectId }>
+): Promise<Map<string, string>> {
+  const ids = Array.from(
+    new Set(
+      rows
+        .map((r) => (r.actorUserId ? r.actorUserId.toString() : null))
+        .filter((v): v is string => Boolean(v))
+    )
+  );
+  if (ids.length === 0) return new Map();
+  const users = await User.find({ _id: { $in: ids }, isDeleted: false })
+    .select("fullName")
+    .lean();
+  return new Map(users.map((u) => [u._id.toString(), u.fullName]));
 }
 
 export interface RecordAuditInput {
@@ -154,13 +184,33 @@ export async function recordAuditLog(input: RecordAuditInput): Promise<void> {
 
 export async function listPlatformAuditLogs(
   pagination: ParsedPagination,
-  filters: { action?: string; entityType?: string; ngoProfileId?: string } = {}
+  filters: {
+    action?: string;
+    entityType?: string;
+    ngoProfileId?: string;
+    actorUserId?: string;
+    entityId?: string;
+    fromDate?: Date;
+    toDate?: Date;
+  } = {}
 ): Promise<PaginatedResult<SafeAuditLogDto>> {
   const query: Record<string, unknown> = {};
   if (filters.action) query.action = filters.action;
   if (filters.entityType) query.entityType = filters.entityType;
   if (filters.ngoProfileId && isValidObjectIdString(filters.ngoProfileId)) {
     query["metadata.ngoProfileId"] = filters.ngoProfileId;
+  }
+  if (filters.actorUserId && isValidObjectIdString(filters.actorUserId)) {
+    query.actorUserId = new Types.ObjectId(filters.actorUserId);
+  }
+  if (filters.entityId && isValidObjectIdString(filters.entityId)) {
+    query.entityId = new Types.ObjectId(filters.entityId);
+  }
+  if (filters.fromDate || filters.toDate) {
+    query.timestamp = {
+      ...(filters.fromDate ? { $gte: filters.fromDate } : {}),
+      ...(filters.toDate ? { $lte: filters.toDate } : {}),
+    };
   }
 
   const [rows, total] = await Promise.all([
@@ -171,10 +221,17 @@ export async function listPlatformAuditLogs(
       .lean(),
     AuditLog.countDocuments(query),
   ]);
+  const actorNameMap = await resolveActorNames(
+    rows as Array<{ actorUserId?: Types.ObjectId }>
+  );
 
   return buildPaginatedResult(
     rows.map((r) =>
-      toSafeAuditDto(r as unknown as IAuditLog & { _id: Types.ObjectId }, true)
+      toSafeAuditDto(
+        r as unknown as IAuditLog & { _id: Types.ObjectId },
+        true,
+        actorNameMap
+      )
     ),
     total,
     pagination.page,
@@ -205,10 +262,17 @@ export async function listTenantAuditLogs(
       .lean(),
     AuditLog.countDocuments(query),
   ]);
+  const actorNameMap = await resolveActorNames(
+    rows as Array<{ actorUserId?: Types.ObjectId }>
+  );
 
   return buildPaginatedResult(
     rows.map((r) =>
-      toSafeAuditDto(r as unknown as IAuditLog & { _id: Types.ObjectId }, false)
+      toSafeAuditDto(
+        r as unknown as IAuditLog & { _id: Types.ObjectId },
+        false,
+        actorNameMap
+      )
     ),
     total,
     pagination.page,

@@ -272,6 +272,7 @@ export interface VerifyImpactReportPayload {
 export interface PlatformAuditLogItem {
   id: string;
   actorUserId?: string;
+  actorName?: string;
   actorRole?: string;
   action: string;
   entityType: string;

@@ -14,6 +14,7 @@ export interface INotification {
   relatedEntityId?: Types.ObjectId;
   isRead: boolean;
   readAt?: Date;
+  dedupeKey?: string;
   createdAt?: Date;
   updatedAt?: Date;
 }
@@ -58,6 +59,11 @@ const notificationSchema = new Schema<INotification>(
     readAt: {
       type: Date,
     },
+    dedupeKey: {
+      type: String,
+      trim: true,
+      maxlength: 200,
+    },
   },
   {
     collection: COLLECTION_NAMES.NOTIFICATIONS,
@@ -68,6 +74,14 @@ const notificationSchema = new Schema<INotification>(
 notificationSchema.index(
   { recipientUserId: 1, isRead: 1, createdAt: -1 },
   { name: "idx_notifications_recipient_read_created" }
+);
+notificationSchema.index(
+  { recipientUserId: 1, createdAt: -1 },
+  { name: "idx_notifications_recipient_created" }
+);
+notificationSchema.index(
+  { dedupeKey: 1 },
+  { unique: true, sparse: true, name: "uniq_notifications_dedupeKey" }
 );
 
 export const Notification: Model<INotification> =

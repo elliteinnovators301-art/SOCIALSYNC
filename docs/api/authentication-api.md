@@ -1,105 +1,64 @@
-# SOCIALSYNC – Authentication, User & NGO Profile API
+# SOCIALSYNC – Authentication, NGO Profile & Membership API
 
-**Owner:** Member 1  
-**Collections:** `users`, `ngo_profiles`, `consent_records`, `audit_logs`
+**Owner:** Member 1
+**Collections:** `users`, `ngoProfiles`, `ngoMemberships`, `ngoInvitations`, `consentRecords`, `auditLogs`
+**Document Version:** 1.1.0 *(Reconciled with `auth.routes.ts`, `ngo.routes.ts`, `membership.routes.ts` — 2027-01-02)*
 
----
-
-## 1. Authentication Endpoints (`/api/v1/auth`)
-
-### `POST /api/v1/auth/register`
-- **Purpose:** Register a new `donor`, `volunteer`, or `ngo_admin`. *(Rejects `moderator`.)*
-- **Auth:** Public (rate-limited).
-- **Body:**
-  ```json
-  {
-    "fullName": "Asha Nair",
-    "email": "asha@hopebridge.org",
-    "password": "StrongPassword!123",
-    "role": "ngo_admin",
-    "acceptTerms": true,
-    "organization": {
-      "organizationName": "HopeBridge Foundation",
-      "registrationNumber": "KL-NGO-2021-0452",
-      "description": "Food & shelter relief NGO",
-      "contactEmail": "contact@hopebridge.org",
-      "address": { "line1": "14 MG Road", "city": "Kochi", "state": "Kerala", "postalCode": "682016", "country": "India" }
-    }
-  }
-  ```
-  *(`organization` required when `role === 'ngo_admin'`; ignored otherwise.)*
-- **Validation:** Email format, password min 8 chars (upper/lower/digit/symbol), `role` in `['donor','volunteer','ngo_admin']`, `acceptTerms === true`.
-- **Response (`201`):** Sets `socialsync_access`, `socialsync_refresh`, `socialsync_csrf` cookies. Returns `{ user: { id, fullName, email, role, accountStatus, ngoProfileId, volunteerProfileId } }`.
-- **Errors:** `400 VALIDATION_ERROR`, `409 DUPLICATE_KEY` (email or registration number), `429 RATE_LIMIT_EXCEEDED`.
-
-### `POST /api/v1/auth/login`
-- **Purpose:** Authenticate user and issue session cookies.
-- **Auth:** Public (rate-limited).
-- **Body:** `{ "email": "asha@hopebridge.org", "password": "StrongPassword!123" }`
-- **Response (`200`):** Sets auth + CSRF cookies; returns sanitized user summary.
-- **Errors:** `401 INVALID_CREDENTIALS`, `403 ACCOUNT_SUSPENDED`, `429 RATE_LIMIT_EXCEEDED`.
-
-### `POST /api/v1/auth/refresh`
-- **Purpose:** Rotate refresh token cookie and issue new access JWT cookie.
-- **Auth:** Requires valid `socialsync_refresh` cookie + CSRF/Origin check.
-- **Response (`200`):** Sets rotated cookies; returns `{ refreshed: true }`.
-- **Errors:** `401 INVALID_TOKEN` (triggers reuse revocation if stale).
-
-### `POST /api/v1/auth/logout`
-- **Purpose:** Revoke current refresh session and clear auth/CSRF cookies.
-- **Auth:** Authenticated (CSRF required).
-- **Response (`200`):** `{ "loggedOut": true }`.
-
-### `GET /api/v1/auth/me`
-- **Purpose:** Fetch current authenticated user session & linked profile statuses.
-- **Auth:** Authenticated (All roles).
-- **Response (`200`):** `{ id, fullName, email, role, accountStatus, avatarUrl, location, ngoProfileId, ngoVerificationStatus?, volunteerProfileId? }`.
-- **Errors:** `401 UNAUTHENTICATED`, `403 ACCOUNT_SUSPENDED`.
-
-### `POST /api/v1/auth/forgot-password`
-- **Purpose:** Request a single-use password reset token.
-- **Auth:** Public (strict rate limit).
-- **Body:** `{ "email": "user@example.org" }`
-- **Response (`200`):** Always generic: `"If an account exists for that email, reset instructions have been sent."`
-
-### `POST /api/v1/auth/reset-password`
-- **Purpose:** Complete password reset, bump `tokenVersion`, revoke all active refresh sessions.
-- **Auth:** Public (with valid reset token).
-- **Body:** `{ "token": "<raw-reset-token>", "newPassword": "NewStrongPassword!456" }`
-- **Response (`200`):** `{ "passwordReset": true }`.
-- **Errors:** `400 INVALID_TOKEN` (expired/used/invalid), `400 VALIDATION_ERROR`.
+> **Role Note:** Global roles (`users.role`) use `UPPER_SNAKE_CASE`: `PLATFORM_ADMIN`, `MODERATOR`, `NGO_ADMIN`, `DONOR`, `VOLUNTEER`. Tenant-scoped NGO membership roles (`ngoMemberships.role`) are strictly separate: `NGO_OWNER`, `NGO_ADMIN`, `CAMPAIGN_MANAGER`, `FINANCE_MANAGER`, `COORDINATOR`.
 
 ---
 
-## 2. User Endpoints (`/api/v1/users`)
+## 1. Authentication & Self Profile (`/api/v1/auth`)
 
-### `GET /api/v1/users/profile`
-- **Purpose:** Get authenticated user's full private profile.
-- **Auth:** Authenticated (All roles).
-- **Response (`200`):** User profile excluding secrets (`passwordHash`, `refreshSessions`).
+*(Note: There is no `/api/v1/users/*` router. Self-profile management lives at `/api/v1/auth/me`, and platform user administration lives at `/api/v1/admin/users/*`.)*
 
-### `PUT /api/v1/users/profile`
-- **Purpose:** Update own allowed profile fields.
-- **Auth:** Authenticated (All roles).
-- **Body:** `{ fullName?, phone?, avatarUrl?, location?: { city, state, country } }` *(strips/rejects `role`, `accountStatus`, `email`, `ngoProfileId`).*
-- **Response (`200`):** Updated user profile.
-- **Errors:** `400 VALIDATION_ERROR`, `401 UNAUTHENTICATED`.
-
-### `GET /api/v1/users/:id`
-- **Purpose:** View public non-PII summary of a user (or full summary for self / Moderator).
-- **Auth:** Authenticated (All roles).
-- **Response (`200`):**
-  - Self / Moderator: profile summary.
-  - Other users: consent-gated public summary (`id`, `fullName`, `role`, `avatarUrl`, `location.city`, **no email/phone**).
-- **Errors:** `400 INVALID_ID`, `404 NOT_FOUND`.
-
----
-
-## 3. NGO Profile Endpoints (`/api/v1/ngos`)
-
-| Method | Endpoint | Auth / Role | Purpose |
+| Method | Endpoint | Auth | Purpose |
 |---|---|---|---|
-| `GET` | `/api/v1/ngos` | Public | List verified NGOs (paginated, filterable by city/focusArea). |
-| `GET` | `/api/v1/ngos/:id` | Public | Get verified NGO public profile (own/moderator can view pending). |
-| `PUT` | `/api/v1/ngos/profile` | `ngo_admin` (owner) | Update own NGO description, logo, website, contact, focusAreas. |
-| `POST` | `/api/v1/ngos/profile/documents` | `ngo_admin` (owner) | Upload verification document (PDF/JPG/PNG, max 10 MB, private). |
+| `POST` | `/api/v1/auth/register` | Public (rate-limited) | Register `DONOR`, `VOLUNTEER`, or `NGO_ADMIN` (rejects privileged roles). Requires `acceptTerms: true` and atomically appends a `GRANTED` `DATA_PROCESSING_TERMS` `ConsentRecord`. |
+| `POST` | `/api/v1/auth/login` | Public (rate-limited) | Authenticate email/password; sets `HttpOnly` refresh cookie + session-bound CSRF cookie and returns access token + safe user DTO. |
+| `POST` | `/api/v1/auth/refresh` | Refresh cookie + CSRF + `Origin` | Rotates refresh token and issues a new access token; reuse detection revokes the session family. |
+| `POST` | `/api/v1/auth/logout` | Refresh cookie + CSRF + `Origin` | Revokes active refresh session and clears auth/CSRF cookies. |
+| `POST` | `/api/v1/auth/logout-all` | Authenticated | Revokes all active refresh sessions and bumps `tokenVersion`. |
+| `POST` | `/api/v1/auth/forgot-password` | Public (rate-limited) | Requests a single-use password reset token with generic non-enumerating response. |
+| `POST` | `/api/v1/auth/reset-password` | Public (rate-limited) | Completes password reset, bumps `tokenVersion`, and revokes all active sessions. |
+| `POST` | `/api/v1/auth/verify-email` | Public (rate-limited) | Verifies email address using single-use hashed token. |
+| `POST` | `/api/v1/auth/resend-verification` | Public (rate-limited) | Re-issues email verification token (non-enumerating response). |
+| `GET` | `/api/v1/auth/me` | Authenticated | Returns safe current user DTO (`id`, `fullName`, `email`, `role`, `accountStatus`, `emailVerified`, `phone`, `avatarUrl`, `location`). |
+| `PATCH` | `/api/v1/auth/me` | Authenticated | Strict allow-list profile update: `fullName`, `phone`, `location`, `avatarUrl` only. Rejects `role`, `email`, `accountStatus`, `emailVerified`, `passwordHash`, `tokenVersion`, `refreshSessions`, `isDeleted`. |
+| `POST` | `/api/v1/auth/change-password` | Authenticated (rate-limited) | Verifies current password, enforces policy + 72-byte bcrypt limit, rejects same-password reuse, atomically updates hash / revokes sessions / increments `tokenVersion`, and clears cookies. |
+
+### Development Email Outbox (Development Only)
+- `GET /api/v1/dev/email-outbox?email=<email>&purpose=<purpose>` — mounted only when `NODE_ENV=development`, `ENABLE_DEV_EMAIL_OUTBOX=true`, and `EMAIL_PROVIDER=disabled`. Enforces direct loopback socket check and `Cache-Control: no-store`.
+
+---
+
+## 2. NGO Profile Endpoints (`/api/v1/ngos`)
+
+| Method | Endpoint | Auth / Permission | Purpose |
+|---|---|---|---|
+| `GET` | `/api/v1/ngos` | Public | List `VERIFIED`, non-deleted NGOs (paginated, filterable). |
+| `POST` | `/api/v1/ngos` | Authenticated (`NGO_CREATE`, `SELF`) | Create NGO profile in `PENDING` verification and atomically bootstrap `NGO_OWNER` membership. |
+| `GET` | `/api/v1/ngos/:ngoId` | Tenant (`NGO_READ_TENANT`) | Retrieve tenant NGO profile (uniform `404` for non-members/missing/deleted). |
+| `PATCH` | `/api/v1/ngos/:ngoId` | Tenant (`NGO_UPDATE_PROFILE`) | Update NGO profile metadata. |
+| `GET` | `/api/v1/ngos/:ngoId/verification` | Tenant (`NGO_READ_VERIFICATION_DOCS`) | Retrieve verification status and uploaded document metadata. |
+| `POST` | `/api/v1/ngos/:ngoId/verification` | Tenant (`NGO_UPDATE_PROFILE`) | Submit verification document references for moderation review. |
+| `DELETE` | `/api/v1/ngos/:ngoId` | Tenant (`NGO_ARCHIVE`) | Soft-archive NGO profile (`isDeleted: true`). |
+| `GET` | `/api/v1/ngos/:ngoId/audit-logs` | Tenant (`AUDIT_READ_TENANT`) | Paginated tenant-scoped audit log (sensitive fields such as `ipAddress` omitted). |
+
+---
+
+## 3. Memberships & Invitations
+
+| Method | Endpoint | Auth / Permission | Purpose |
+|---|---|---|---|
+| `GET` | `/api/v1/me/memberships` | Authenticated | List authenticated user's NGO memberships. |
+| `POST` | `/api/v1/invitations/accept` | Authenticated (`INVITATION_ACCEPT_SELF`) | Accept invitation using raw token (`{ token }`). Raw tokens are hashed with SHA-256 (`tokenHash`) in DB and never returned in invitation APIs. |
+| `GET` | `/api/v1/ngos/:ngoId/members` | Tenant (`MEMBER_READ`) | Paginated member directory enriched via batched `User` lookup. |
+| `PATCH` | `/api/v1/ngos/:ngoId/members/:membershipId/role` | Tenant (`MEMBER_UPDATE_ROLE`) | Update member role (protects last active `NGO_OWNER`). |
+| `POST` | `/api/v1/ngos/:ngoId/members/:membershipId/suspend` | Tenant (`MEMBER_REMOVE`) | Suspend active membership. |
+| `DELETE` | `/api/v1/ngos/:ngoId/members/:membershipId` | Tenant (`MEMBER_REMOVE`) | Soft-revoke membership (`status: "REVOKED"`). |
+| `POST` | `/api/v1/ngos/:ngoId/ownership/transfer` | Tenant (`MEMBER_TRANSFER_OWNERSHIP`) | Transfer `NGO_OWNER` role atomically. |
+| `GET` | `/api/v1/ngos/:ngoId/invitations` | Tenant (`INVITATION_READ`) | List NGO invitations (never exposes `tokenHash` or raw tokens). |
+| `POST` | `/api/v1/ngos/:ngoId/invitations` | Tenant (`INVITATION_CREATE`) | Create invitation (`NGO_ADMIN`, `CAMPAIGN_MANAGER`, `FINANCE_MANAGER`, or `COORDINATOR` only — `NGO_OWNER` excluded). |
+| `POST` | `/api/v1/ngos/:ngoId/invitations/:invitationId/reissue` | Tenant (`INVITATION_CREATE`) | Rotate token hash and resend invitation (fenced against stale email delivery results). |
+| `POST` | `/api/v1/ngos/:ngoId/invitations/:invitationId/revoke` | Tenant (`INVITATION_REVOKE`) | Revoke pending invitation. |

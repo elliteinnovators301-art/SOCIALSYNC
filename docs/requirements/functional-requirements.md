@@ -12,6 +12,17 @@
 
 This document defines the functional requirements (FRs) for **SOCIALSYNC** across all **10 development phases**, including the dedicated **Need-to-Action Intelligence System** (Modules A–E). Every requirement is assigned a unique identifier (`FR-<MODULE>-<NNN>`), owning role(s), priority (`Must` / `Should` / `Could`), owning developer, and acceptance criteria.
 
+> **Implementation Alignment Note (2027-01-02):** The tables below preserve the original v1.0 baseline specification. Where the implemented codebase intentionally evolved or deferred items, the following canonical differences apply:
+> - **Roles & Enums:** Implemented strictly in **`UPPER_SNAKE_CASE`** (`PLATFORM_ADMIN`, `MODERATOR`, `NGO_ADMIN`, `DONOR`, `VOLUNTEER`). Tenant-scoped NGO staff roles live separately in `ngoMemberships` (`NGO_OWNER`, `NGO_ADMIN`, `CAMPAIGN_MANAGER`, `FINANCE_MANAGER`, `COORDINATOR`).
+> - **API Routing:** Routers mount directly in `backend/src/app.ts` under `/api/v1/*`, with tenant-scoped NGO operations under `/api/v1/ngos/:ngoId/*`. See [docs/api/api-overview.md](../api/api-overview.md) for exact implemented endpoints.
+> - **Frontend Routes:** Role workspace homes use `/ngo`, `/donor`, `/volunteer`, and `/moderator` (without `/dashboard` suffixes). Needs discovery is authenticated at `/donor/needs` (no public `/needs` route). Shared Notification Center lives at `/notifications`; consent self-management lives on `/account`.
+> - **`FR-AUTH-006` (Profile `bio`):** Implemented `fullName`, `phone`, `location`, and `avatarUrl` via `PATCH /api/v1/auth/me`; optional `bio` is not present in `User.ts`.
+> - **`FR-REP-005` (Transparency Summary):** Implemented via client-side aggregation on `/transparency`; no server-side `GET /api/v1/transparency/summary` endpoint yet (audit finding `FND-P2-02`).
+> - **`FR-N2A-004` (Rule-Based Matching Engine):** Dedicated `/api/v1/matching/*` scoring endpoints are not yet implemented; volunteer discovery currently filters by `city`/`skill` on `GET /api/v1/opportunities` (audit finding `FND-P2-01`).
+> - **`FR-N2A-010` (`/api/v1/shortages`):** Shortage sorting/filtering and zero-shortage exclusion are served via `GET /api/v1/requirements` rather than a separate `/shortages` route.
+> - **`FR-MOD-004` (Content Reporting):** Intentionally **deferred** (`POST /api/v1/moderation/reports` not implemented).
+> - **Module 3 Registration Modes (Option C):** Extended with opportunity-level `registrationMode` (`INSTANT_CONFIRMATION` default, `NGO_APPROVAL_REQUIRED`); server strictly derives initial status and rejects client-supplied `initialStatus`.
+
 ---
 
 ## 2. Phase-to-Module Traceability

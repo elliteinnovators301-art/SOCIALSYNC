@@ -174,6 +174,10 @@ impactReportSchema.index(
   { ngoProfileId: 1 },
   { name: "idx_impactReports_ngo" }
 );
+impactReportSchema.index(
+  { verificationStatus: 1, createdAt: -1 },
+  { name: "idx_impactReports_verification_created" }
+);
 
 export const ImpactReport: Model<IImpactReport> =
   (mongoose.models.ImpactReport as Model<IImpactReport> | undefined) ??

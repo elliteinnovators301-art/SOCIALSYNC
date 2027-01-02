@@ -24,6 +24,7 @@ export interface IRequirementFulfillment {
   verifiedBy?: Types.ObjectId;
   verifiedAt?: Date;
   notes?: string;
+  verificationNotes?: string;
   createdAt?: Date;
   updatedAt?: Date;
 }
@@ -107,6 +108,11 @@ const requirementFulfillmentSchema = new Schema<IRequirementFulfillment>(
       trim: true,
       maxlength: 1000,
     },
+    verificationNotes: {
+      type: String,
+      trim: true,
+      maxlength: 1000,
+    },
   },
   {
     collection: COLLECTION_NAMES.REQUIREMENT_FULFILLMENTS,
@@ -137,6 +143,10 @@ requirementFulfillmentSchema.index(
 requirementFulfillmentSchema.index(
   { ngoProfileId: 1, verificationStatus: 1 },
   { name: "idx_requirementFulfillments_ngo_verification" }
+);
+requirementFulfillmentSchema.index(
+  { verificationStatus: 1, createdAt: -1 },
+  { name: "idx_requirementFulfillments_verification_created" }
 );
 
 export const RequirementFulfillment: Model<IRequirementFulfillment> =

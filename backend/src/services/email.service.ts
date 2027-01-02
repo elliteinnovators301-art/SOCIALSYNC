@@ -26,6 +26,7 @@ export interface EmailService {
     role: string;
     rawToken: string;
     expiresAt: Date;
+    inviterName?: string;
   }): Promise<EmailDeliveryResult>;
 }
 
@@ -248,12 +249,17 @@ export function buildNgoInvitationEmailContent(input: {
   role: string;
   actionUrl: string;
   expiresAt: Date;
+  inviterName?: string;
 }): { subject: string; text: string; html: string } {
   const safeNgoName = sanitizeHeaderText(input.ngoName, 160);
   const safeRole = sanitizeHeaderText(input.role, 60);
+  const safeInviter = input.inviterName
+    ? sanitizeHeaderText(input.inviterName, 120)
+    : "";
   const expiryText = formatExpiry(input.expiresAt);
   const subject = sanitizeHeaderText(`Invitation to join ${safeNgoName} on SOCIALSYNC`);
-  const bodyParagraph = `You have been invited to join ${safeNgoName} on SOCIALSYNC with the role ${safeRole}. Sign in with your verified email address to review and accept this invitation.`;
+  const invitedByClause = safeInviter ? ` by ${safeInviter}` : "";
+  const bodyParagraph = `You have been invited${invitedByClause} to join ${safeNgoName} on SOCIALSYNC with the role ${safeRole}. Sign in with your verified email address to review and accept this invitation.`;
   const securityNotice =
     "Security notice: If you were not expecting this invitation, you can safely ignore this email. Do not share this link with anyone.";
 
@@ -321,6 +327,7 @@ export class DisabledEmailService implements EmailService {
     role: string;
     rawToken: string;
     expiresAt: Date;
+    inviterName?: string;
   }): Promise<EmailDeliveryResult> {
     logger.warn(
       { purpose: "ngo_invitation", provider: "disabled" },
@@ -328,6 +335,7 @@ export class DisabledEmailService implements EmailService {
     );
     void input.rawToken;
     void input.to;
+    void input.inviterName;
     return { delivered: false, provider: "disabled" };
   }
 }
@@ -532,6 +540,7 @@ export class SmtpEmailService implements EmailService {
     role: string;
     rawToken: string;
     expiresAt: Date;
+    inviterName?: string;
   }): Promise<EmailDeliveryResult> {
     const actionUrl = buildActionUrl(
       this.clientUrl,
@@ -543,6 +552,7 @@ export class SmtpEmailService implements EmailService {
       role: input.role,
       actionUrl,
       expiresAt: input.expiresAt,
+      inviterName: input.inviterName,
     });
     return this.dispatch("ngo_invitation", input.to, content);
   }

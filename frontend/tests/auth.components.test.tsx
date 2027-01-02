@@ -141,7 +141,7 @@ describe("SOCIALSYNC auth components", () => {
     await user.type(screen.getByLabelText(/full name/i), "Ravi Kumar");
     await user.type(screen.getByLabelText(/email address/i), "ravi@example.org");
     await user.type(screen.getByLabelText(/^password$/i), "StrongPass1!");
-    await user.type(screen.getByLabelText(/confirm password/i), "StrongPass1!");
+    await user.type(screen.getByLabelText(/^confirm password$/i), "StrongPass1!");
     await user.click(screen.getByRole("checkbox"));
     await user.click(screen.getByRole("button", { name: /create account/i }));
 
@@ -264,7 +264,7 @@ describe("SOCIALSYNC auth components", () => {
 
     renderWithAuth(<ResetPasswordForm />);
     await user.type(screen.getByLabelText(/^new password$/i), "NewStrongPass1!");
-    await user.type(screen.getByLabelText(/confirm new password/i), "NewStrongPass1!");
+    await user.type(screen.getByLabelText(/^confirm new password$/i), "NewStrongPass1!");
     await user.click(screen.getByRole("button", { name: /reset password/i }));
 
     await waitFor(() => {

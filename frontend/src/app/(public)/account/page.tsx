@@ -6,11 +6,15 @@ import { useRouter } from "next/navigation";
 import {
   AlertCircle,
   BadgeCheck,
+  Bell,
   Building2,
   CheckCircle2,
   Clock,
   Lock,
   LogOut,
+  MapPin,
+  Pencil,
+  Phone,
   RefreshCw,
   ShieldAlert,
   ShieldCheck,
@@ -18,7 +22,10 @@ import {
 import { PublicFooter } from "@/components/public/PublicFooter";
 import { PublicNavbar } from "@/components/public/PublicNavbar";
 import { AuthGuard } from "@/features/auth/components/AuthGuard";
+import { ChangePasswordForm } from "@/features/auth/components/ChangePasswordForm";
+import { ProfileEditForm } from "@/features/auth/components/ProfileEditForm";
 import { useAuth } from "@/features/auth/hooks/useAuth";
+import { MyConsentsSection } from "@/features/consents/components/MyConsentsSection";
 import { mapErrorToUserMessage } from "@/lib/api/api-client";
 import { publicApi } from "@/lib/api/public.api";
 import { formatShortDate, humanizeLabel } from "@/lib/format";
@@ -28,6 +35,7 @@ function AccountSessionContent() {
   const { user, logout, logoutAll, refreshSession } = useAuth();
   const router = useRouter();
   const [busy, setBusy] = useState(false);
+  const [editingProfile, setEditingProfile] = useState(false);
   const [feedback, setFeedback] = useState<{
     kind: "success" | "warning";
     message: string;
@@ -121,7 +129,7 @@ function AccountSessionContent() {
       <main className="flex-1 container-page py-10 lg:py-14">
         <div className="mx-auto max-w-4xl space-y-6">
           {/* Profile Overview Header */}
-          <section className="rounded-3xl border border-surface-line bg-white p-6 sm:p-8">
+          <section className="rounded-3xl border border-surface-line bg-white p-6 sm:p-8 space-y-5">
             <div className="flex flex-col gap-5 sm:flex-row sm:items-center sm:justify-between">
               <div className="flex items-center gap-4">
                 <div className="flex h-16 w-16 shrink-0 items-center justify-center rounded-2xl bg-forest-600 text-xl font-bold text-white">
@@ -132,6 +140,26 @@ function AccountSessionContent() {
                     {user.fullName}
                   </h1>
                   <p className="text-sm text-ink-500">{user.email}</p>
+                  {(user.phone || user.location?.city || user.location?.state || user.location?.country) && (
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-ink-500">
+                      {user.phone && (
+                        <span className="inline-flex items-center gap-1">
+                          <Phone className="h-3.5 w-3.5 text-ink-400" aria-hidden="true" />
+                          <span>{user.phone}</span>
+                        </span>
+                      )}
+                      {(user.location?.city || user.location?.state || user.location?.country) && (
+                        <span className="inline-flex items-center gap-1">
+                          <MapPin className="h-3.5 w-3.5 text-ink-400" aria-hidden="true" />
+                          <span>
+                            {[user.location?.city, user.location?.state, user.location?.country]
+                              .filter(Boolean)
+                              .join(", ")}
+                          </span>
+                        </span>
+                      )}
+                    </div>
+                  )}
                   <div className="flex flex-wrap items-center gap-2 pt-1">
                     {user.emailVerified ? (
                       <span className="inline-flex items-center gap-1 rounded-full border border-forest-200 bg-forest-50 px-2.5 py-0.5 text-xs font-semibold text-forest-700">
@@ -151,11 +179,42 @@ function AccountSessionContent() {
                 </div>
               </div>
 
-              <span className="inline-flex w-fit items-center gap-1.5 rounded-full border border-forest-200 bg-forest-50 px-3 py-1 text-xs font-semibold text-forest-700">
-                <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
-                Active Session
-              </span>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="inline-flex w-fit items-center gap-1.5 rounded-full border border-forest-200 bg-forest-50 px-3 py-1 text-xs font-semibold text-forest-700">
+                  <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
+                  Active Session
+                </span>
+                <Link
+                  href="/notifications"
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-surface-line bg-white px-3.5 py-1.5 text-xs font-semibold text-ink-800 transition hover:border-forest-600 hover:text-forest-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-forest-600"
+                >
+                  <Bell className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Notifications</span>
+                </Link>
+                <button
+                  type="button"
+                  onClick={() => setEditingProfile((prev) => !prev)}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-surface-line bg-white px-3.5 py-1.5 text-xs font-semibold text-ink-800 transition hover:border-forest-600 hover:text-forest-700"
+                >
+                  <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>{editingProfile ? "Close Editor" : "Edit Profile"}</span>
+                </button>
+              </div>
             </div>
+
+            {editingProfile && (
+              <ProfileEditForm
+                user={user}
+                onUpdated={() => {
+                  setFeedback({
+                    kind: "success",
+                    message: "Your profile has been updated.",
+                  });
+                  setEditingProfile(false);
+                }}
+                onCancel={() => setEditingProfile(false)}
+              />
+            )}
           </section>
 
           {feedback && (
@@ -312,8 +371,12 @@ function AccountSessionContent() {
                   <span>Sign out of all devices</span>
                 </button>
               </div>
+
+              <ChangePasswordForm />
             </section>
           </div>
+
+          <MyConsentsSection />
         </div>
       </main>
 

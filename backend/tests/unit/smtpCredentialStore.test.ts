@@ -153,10 +153,10 @@ describe.skipIf(process.platform !== "win32")(
         windowsHide: true,
       });
       expect(aclCheck.status).toBe(0);
-      expect(aclCheck.stdout.toUpperCase()).toContain(
-        (process.env.USERNAME ?? "").toUpperCase()
-      );
-      expect(aclCheck.stdout).not.toMatch(/Everyone|BUILTIN\\Users/i);
+      const currentUser = (process.env.USERNAME ?? "").trim().toUpperCase();
+      expect(currentUser.length).toBeGreaterThan(0);
+      expect(aclCheck.stdout.toUpperCase()).toContain(currentUser);
+      expect(aclCheck.stdout).not.toMatch(/Everyone|BUILTIN\\Users|Authenticated Users/i);
 
       // Decrypt cleanly via real Windows DPAPI and send mocked email (no real email sent).
       const loaded = loadSmtpCredentials({ filePath });
@@ -179,6 +179,6 @@ describe.skipIf(process.platform !== "win32")(
 
       expect(deleteSmtpCredentials({ filePath })).toBe(true);
       expect(loadSmtpCredentials({ filePath })).toBeNull();
-    });
+    }, 30_000);
   }
 );

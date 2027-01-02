@@ -157,16 +157,23 @@ export interface TenantDonationDto {
   _id?: string;
   campaignId: string;
   ngoProfileId: string;
+  requirementId?: string;
   donorUserId?: string;
-  donorDisplayName?: string;
+  donorName?: string;
   amountMinor: number;
   currency: string;
   donationType: string;
-  status: DonationStatus;
-  isAnonymous: boolean;
-  donorMessage?: string;
-  paymentReference?: string;
+  isSandbox: boolean;
+  sandboxTransactionRef: string;
   donationDate: string;
+  status: DonationStatus;
+  failureReason?: string;
+  isAnonymous: boolean;
+  isIdentityMasked: boolean;
+  donorMessage?: string;
+  reversalReason?: string;
+  reversedBy?: string;
+  reversedAt?: string;
   campaign?: {
     id: string;
     title: string;
@@ -185,6 +192,9 @@ export type RegistrationStatus =
   | "NO_SHOW";
 export type AttendanceStatus = "PRESENT" | "ABSENT" | "LATE" | "EXCUSED";
 
+import type { VolunteerRegistrationMode } from "@/types/public.types";
+export type { VolunteerRegistrationMode };
+
 export interface TenantOpportunityDto {
   _id: string;
   ngoProfileId: string;
@@ -201,6 +211,7 @@ export interface TenantOpportunityDto {
   };
   requiredVolunteers: number;
   status: OpportunityStatus;
+  registrationMode?: VolunteerRegistrationMode;
   createdAt?: string;
 }
 
@@ -218,6 +229,7 @@ export interface CreateOpportunityPayload {
   };
   requiredVolunteers: number;
   status: OpportunityStatus;
+  registrationMode?: VolunteerRegistrationMode;
 }
 
 export interface TenantShiftDto {
@@ -251,6 +263,9 @@ export interface TenantRegistrationDto {
   status: RegistrationStatus;
   approvedAt?: string;
   cancelReason?: string;
+  volunteerName?: string;
+  opportunityTitle?: string;
+  shiftTitle?: string;
 }
 
 export type ResourceCategory =
@@ -324,6 +339,12 @@ export type ResourceListingStatus =
   | "EXPIRED"
   | "WITHDRAWN";
 
+export interface PartnerNgoSummaryDto {
+  id: string;
+  organizationName: string;
+  verificationStatus: "PENDING" | "VERIFIED" | "REJECTED" | "SUSPENDED";
+}
+
 export interface TenantResourceListingDto {
   _id: string;
   ngoProfileId: string;
@@ -344,6 +365,7 @@ export interface TenantResourceListingDto {
   expiryDate?: string;
   status: ResourceListingStatus;
   createdAt?: string;
+  ngo?: PartnerNgoSummaryDto;
 }
 
 export interface CreateResourceListingPayload {
@@ -362,10 +384,14 @@ export interface CreateResourceListingPayload {
   expiryDate?: string;
 }
 
+export interface WorkspaceMembershipDto extends SafeMembershipDto {
+  organizationName?: string;
+}
+
 export interface TenantResourceRequestDto {
   _id: string;
   resourceListingId: string;
-  sourceNgoProfileId: string;
+  ownerNgoProfileId: string;
   requestingNgoProfileId: string;
   linkedRequirementId?: string;
   requestedQuantity: number;
@@ -374,18 +400,134 @@ export interface TenantResourceRequestDto {
   fulfillmentStatus: string;
   requestDate?: string;
   createdAt?: string;
+  resourceName?: string;
+  unit?: string;
+  ownerNgoName?: string;
+  requestingNgoName?: string;
+  linkedRequirementName?: string;
 }
 
 export interface TenantResourceTransferDto {
   _id: string;
   resourceRequestId: string;
   sourceNgoProfileId: string;
-  receiverNgoProfileId: string;
-  quantity: number;
+  receivingNgoProfileId: string;
+  resourceListingId?: string;
+  linkedRequirementId?: string;
+  quantityTransferred: number;
+  unit: string;
   status: "SCHEDULED" | "IN_TRANSIT" | "DELIVERED" | "CONFIRMED" | "CANCELLED";
   trackingNotes?: string;
   transferDate?: string;
   createdAt?: string;
+  resourceName?: string;
+  sourceNgoName?: string;
+  receivingNgoName?: string;
+  linkedRequirementName?: string;
+}
+
+export type FulfillmentVerificationStatus =
+  | "PENDING"
+  | "VERIFIED"
+  | "DISPUTED"
+  | "REJECTED";
+
+export type ContributionType = "MONETARY_SANDBOX" | "IN_KIND";
+
+export type ContributionStatus =
+  | "PLEDGED"
+  | "IN_TRANSIT"
+  | "DELIVERED"
+  | "VERIFIED"
+  | "CANCELLED";
+
+export type ContributionStatusTarget = "IN_TRANSIT" | "DELIVERED" | "CANCELLED";
+
+export interface LinkedDonationSummaryDto {
+  id: string;
+  amountMinor: number;
+  currency: string;
+  status: DonationStatus;
+  sandboxTransactionRef: string;
+  isSandbox: true;
+}
+
+export interface TenantContributionDto {
+  id: string;
+  requirementId: string;
+  requirementName?: string;
+  ngoProfileId: string;
+  contributorUserId?: string;
+  contributorName?: string;
+  contributionType: ContributionType;
+  quantity: number;
+  unit: string;
+  donationId?: string;
+  donation?: LinkedDonationSummaryDto;
+  contributionDate: string;
+  status: ContributionStatus;
+  isAnonymous: boolean;
+  isIdentityMasked: boolean;
+  notes?: string;
+}
+
+export interface CreateContributionPayload {
+  requirementId: string;
+  contributionType: ContributionType;
+  quantity: number;
+  unit: string;
+  donationId?: string;
+  isAnonymous?: boolean;
+  notes?: string;
+}
+
+export interface UpdateContributionStatusPayload {
+  status: ContributionStatusTarget;
+  reason?: string;
+}
+
+export interface CancelResourceRequestResponse {
+  request: TenantResourceRequestDto;
+}
+
+export interface TenantFulfillmentRequirementSummary {
+  id: string;
+  resourceName: string;
+  category: ResourceCategory;
+  urgency: UrgencyLevel;
+  unit: string;
+  requiredQuantity: number;
+  onHandQuantity: number;
+  fulfilledQuantity: number;
+  shortageQuantity: number;
+  status: RequirementStatus;
+}
+
+export interface TenantFulfillmentDto {
+  id: string;
+  requirementId: string;
+  ngoProfileId: string;
+  contributionId?: string;
+  resourceTransferId?: string;
+  fulfilledQuantity: number;
+  unit: string;
+  fulfillmentDate: string;
+  verificationStatus: FulfillmentVerificationStatus;
+  evidenceUrls: string[];
+  notes?: string;
+  verifiedAt?: string;
+  createdAt?: string;
+  updatedAt?: string;
+  requirement?: TenantFulfillmentRequirementSummary;
+}
+
+export interface CreateFulfillmentPayload {
+  contributionId?: string;
+  resourceTransferId?: string;
+  fulfilledQuantity: number;
+  unit: string;
+  evidenceUrls?: string[];
+  notes?: string;
 }
 
 export type ExpenseCategory =
@@ -457,11 +599,97 @@ export interface CreateImpactReportPayload {
   }>;
   outcomesAchieved: string;
   supportingEvidenceUrls: string[];
+  consentRecordIds?: string[];
   reportingPeriodStart: string;
   reportingPeriodEnd: string;
   currency: string;
   fundsReceivedMinor: number;
   fundsSpentMinor: number;
+}
+
+export type NgoMembershipRole =
+  | "NGO_OWNER"
+  | "NGO_ADMIN"
+  | "CAMPAIGN_MANAGER"
+  | "FINANCE_MANAGER"
+  | "COORDINATOR";
+
+export type NgoInvitableRole =
+  | "NGO_ADMIN"
+  | "CAMPAIGN_MANAGER"
+  | "FINANCE_MANAGER"
+  | "COORDINATOR";
+
+export type MembershipStatus = "ACTIVE" | "SUSPENDED" | "REVOKED";
+
+export type InvitationStatus = "PENDING" | "ACCEPTED" | "REVOKED" | "EXPIRED";
+
+export type InvitationEmailDeliveryStatus =
+  | "PENDING"
+  | "SENT"
+  | "FAILED"
+  | "DISABLED";
+
+export interface TenantMemberDto extends SafeMembershipDto {
+  memberName?: string;
+  memberEmail?: string;
+}
+
+export interface SafeInvitationDto {
+  id: string;
+  ngoProfileId: string;
+  invitedByUserId: string;
+  email: string;
+  role: NgoInvitableRole;
+  status: InvitationStatus;
+  tokenVersion: number;
+  expiresAt: string;
+  acceptedByUserId?: string;
+  acceptedAt?: string;
+  revokedByUserId?: string;
+  revokedAt?: string;
+  revokeReason?: string;
+  emailDeliveryStatus: InvitationEmailDeliveryStatus;
+  emailDeliveryAttempts: number;
+  lastEmailAttemptAt?: string;
+  emailDeliveryProvider?: string;
+  reissuedAt?: string;
+  reissuedByUserId?: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface InvitationEmailDeliveryResult {
+  delivered: boolean;
+  provider: string;
+}
+
+export interface CreateInvitationResponse {
+  invitation: SafeInvitationDto;
+  emailDelivery: InvitationEmailDeliveryResult;
+  staleResultIgnored?: boolean;
+}
+
+export interface AcceptInvitationResponse {
+  invitation: SafeInvitationDto;
+  membership: SafeMembershipDto;
+}
+
+export interface EligibleRequirementOptionDto {
+  _id: string;
+  resourceName: string;
+  unit: string;
+  status: "OPEN" | "PARTIALLY_FULFILLED";
+  shortageQuantity: number;
+}
+
+export interface EligibleDonationOptionDto {
+  id: string;
+  sandboxTransactionRef: string;
+  amountMinor: number;
+  currency: string;
+  donationDate: string;
+  campaignTitle: string;
 }
 
 export type { PaginatedResult, SafeCampaignUpdateDto, SafeMembershipDto };

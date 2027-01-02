@@ -1,7 +1,10 @@
 import type { NextFunction, Request, Response } from "express";
 import type {
+  ConsentStatus,
+  ConsentType,
   ExpenseVerificationStatus,
   ImpactReportStatus,
+  NotificationType,
 } from "../constants/enums";
 import { HTTP_STATUS } from "../constants/httpStatus";
 import type { FinanceService } from "../services/finance.service";
@@ -382,10 +385,14 @@ export function createFinanceController(financeService: FinanceService) {
             : req.query.isRead === "false"
               ? false
               : undefined;
+        const type =
+          typeof req.query.type === "string"
+            ? (req.query.type as NotificationType)
+            : undefined;
         const result = await financeService.listMyNotifications(
           req.user!,
           pagination,
-          { isRead }
+          { isRead, type }
         );
         res.status(HTTP_STATUS.OK).json({
           success: true,
@@ -476,6 +483,40 @@ export function createFinanceController(financeService: FinanceService) {
         res.status(HTTP_STATUS.OK).json({
           success: true,
           message: "Consent history retrieved",
+          requestId: req.requestId,
+          data: result,
+        });
+      } catch (err) {
+        next(err);
+      }
+    },
+
+    async listCampaignConsents(req: Request, res: Response, next: NextFunction): Promise<void> {
+      try {
+        const pagination = parsePagination(
+          req.query as Record<string, unknown>,
+          ["consentedAt", "createdAt"],
+          "consentedAt",
+          "desc"
+        );
+        const result = await financeService.listCampaignConsents(
+          req.user!,
+          String(req.params.campaignId),
+          pagination,
+          {
+            consentType:
+              typeof req.query.consentType === "string"
+                ? (req.query.consentType as ConsentType)
+                : undefined,
+            status:
+              typeof req.query.status === "string"
+                ? (req.query.status as ConsentStatus)
+                : undefined,
+          }
+        );
+        res.status(HTTP_STATUS.OK).json({
+          success: true,
+          message: "Campaign consent records retrieved",
           requestId: req.requestId,
           data: result,
         });

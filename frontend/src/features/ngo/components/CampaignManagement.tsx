@@ -40,7 +40,10 @@ export function CampaignManagement() {
   const [error, setError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [actionFeedback, setActionFeedback] = useState<string | null>(null);
-  const [closeTarget, setCloseTarget] = useState<TenantCampaignDto | null>(null);
+  const [closeTarget, setCloseTarget] = useState<{
+    campaign: TenantCampaignDto;
+    status: "COMPLETED" | "CANCELLED";
+  } | null>(null);
   const [closing, setClosing] = useState(false);
 
   const loadCampaigns = useCallback(async () => {
@@ -84,9 +87,16 @@ export function CampaignManagement() {
     if (!activeNgoId || !closeTarget || closing) return;
     setClosing(true);
     setActionError(null);
+    setActionFeedback(null);
     try {
-      await ngoApi.closeCampaign(activeNgoId, closeTarget.id, "COMPLETED");
-      setActionFeedback(`"${closeTarget.title}" marked as completed.`);
+      await ngoApi.closeCampaign(
+        activeNgoId,
+        closeTarget.campaign.id,
+        closeTarget.status
+      );
+      setActionFeedback(
+        `"${closeTarget.campaign.title}" marked as ${closeTarget.status.toLowerCase()}.`
+      );
       setCloseTarget(null);
       await loadCampaigns();
     } catch (err) {
@@ -231,13 +241,30 @@ export function CampaignManagement() {
                 Publish
               </button>
             )}
-            {c.status === "ACTIVE" && (
+            {(c.status === "ACTIVE" || c.status === "APPROVED") && (
               <button
                 type="button"
-                onClick={() => setCloseTarget(c)}
+                onClick={() =>
+                  setCloseTarget({ campaign: c, status: "COMPLETED" })
+                }
                 className="rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1 text-xs font-semibold text-amber-800 hover:bg-amber-100"
               >
                 Complete
+              </button>
+            )}
+            {(c.status === "DRAFT" ||
+              c.status === "PENDING_APPROVAL" ||
+              c.status === "APPROVED" ||
+              c.status === "ACTIVE" ||
+              c.status === "REJECTED") && (
+              <button
+                type="button"
+                onClick={() =>
+                  setCloseTarget({ campaign: c, status: "CANCELLED" })
+                }
+                className="rounded-lg border border-red-200 bg-red-50 px-2.5 py-1 text-xs font-semibold text-red-700 hover:bg-red-100"
+              >
+                Cancel
               </button>
             )}
           </div>
@@ -251,10 +278,22 @@ export function CampaignManagement() {
       {closeTarget && (
         <ConfirmDecisionModal
           open={Boolean(closeTarget)}
-          title="Mark Campaign as Completed"
-          description={`Close "${closeTarget.title}" and mark it COMPLETED? Donors will no longer be able to submit new sandbox donations.`}
-          actionLabel="Mark Completed"
-          tone="warning"
+          title={
+            closeTarget.status === "COMPLETED"
+              ? "Mark Campaign as Completed"
+              : "Cancel Campaign"
+          }
+          description={
+            closeTarget.status === "COMPLETED"
+              ? `Close "${closeTarget.campaign.title}" and mark it COMPLETED? Donors will no longer be able to submit new sandbox donations.`
+              : `Cancel "${closeTarget.campaign.title}"? This terminal status stops fundraising and preserves historical donations and audit records.`
+          }
+          actionLabel={
+            closeTarget.status === "COMPLETED"
+              ? "Mark Completed"
+              : "Cancel Campaign"
+          }
+          tone={closeTarget.status === "COMPLETED" ? "warning" : "danger"}
           showNotes={false}
           isSubmitting={closing}
           onConfirm={() => void handleCloseCampaign()}

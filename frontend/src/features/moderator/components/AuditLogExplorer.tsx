@@ -177,11 +177,19 @@ export function AuditLogExplorer() {
   const [actionInput, setActionInput] = useState("");
   const [entityInput, setEntityInput] = useState("");
   const [ngoIdInput, setNgoIdInput] = useState("");
+  const [actorIdInput, setActorIdInput] = useState("");
+  const [entityIdInput, setEntityIdInput] = useState("");
+  const [fromDateInput, setFromDateInput] = useState("");
+  const [toDateInput, setToDateInput] = useState("");
   const [filterError, setFilterError] = useState<string | null>(null);
 
   const [appliedAction, setAppliedAction] = useState("");
   const [appliedEntityType, setAppliedEntityType] = useState("");
   const [appliedNgoProfileId, setAppliedNgoProfileId] = useState("");
+  const [appliedActorUserId, setAppliedActorUserId] = useState("");
+  const [appliedEntityId, setAppliedEntityId] = useState("");
+  const [appliedFromDate, setAppliedFromDate] = useState("");
+  const [appliedToDate, setAppliedToDate] = useState("");
   const [sortOrder, setSortOrder] = useState<"desc" | "asc">("desc");
   const [page, setPage] = useState(1);
 
@@ -210,6 +218,10 @@ export function AuditLogExplorer() {
         action: appliedAction || undefined,
         entityType: appliedEntityType || undefined,
         ngoProfileId: appliedNgoProfileId || undefined,
+        actorUserId: appliedActorUserId || undefined,
+        entityId: appliedEntityId || undefined,
+        fromDate: appliedFromDate ? new Date(`${appliedFromDate}T00:00:00.000Z`).toISOString() : undefined,
+        toDate: appliedToDate ? new Date(`${appliedToDate}T23:59:59.999Z`).toISOString() : undefined,
       });
 
       if (reqIdRef.current !== reqId) return;
@@ -250,14 +262,32 @@ export function AuditLogExplorer() {
   function handleApplyFilters(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const trimmedNgo = ngoIdInput.trim();
+    const trimmedActor = actorIdInput.trim();
+    const trimmedEntityId = entityIdInput.trim();
     if (trimmedNgo && !OBJECT_ID_REGEX.test(trimmedNgo)) {
       setFilterError("NGO Profile ID must be a valid 24-character hex ObjectId.");
+      return;
+    }
+    if (trimmedActor && !OBJECT_ID_REGEX.test(trimmedActor)) {
+      setFilterError("Actor User ID must be a valid 24-character hex ObjectId.");
+      return;
+    }
+    if (trimmedEntityId && !OBJECT_ID_REGEX.test(trimmedEntityId)) {
+      setFilterError("Entity ID must be a valid 24-character hex ObjectId.");
+      return;
+    }
+    if (fromDateInput && toDateInput && toDateInput < fromDateInput) {
+      setFilterError("To date must be on or after From date.");
       return;
     }
     setFilterError(null);
     setAppliedAction(actionInput.trim());
     setAppliedEntityType(entityInput.trim());
     setAppliedNgoProfileId(trimmedNgo);
+    setAppliedActorUserId(trimmedActor);
+    setAppliedEntityId(trimmedEntityId);
+    setAppliedFromDate(fromDateInput);
+    setAppliedToDate(toDateInput);
     setPage(1);
   }
 
@@ -265,16 +295,31 @@ export function AuditLogExplorer() {
     setActionInput("");
     setEntityInput("");
     setNgoIdInput("");
+    setActorIdInput("");
+    setEntityIdInput("");
+    setFromDateInput("");
+    setToDateInput("");
     setFilterError(null);
     setAppliedAction("");
     setAppliedEntityType("");
     setAppliedNgoProfileId("");
+    setAppliedActorUserId("");
+    setAppliedEntityId("");
+    setAppliedFromDate("");
+    setAppliedToDate("");
     setSortOrder("desc");
     setPage(1);
   }
 
   const hasActiveFilters = Boolean(
-    appliedAction || appliedEntityType || appliedNgoProfileId || sortOrder !== "desc"
+    appliedAction ||
+      appliedEntityType ||
+      appliedNgoProfileId ||
+      appliedActorUserId ||
+      appliedEntityId ||
+      appliedFromDate ||
+      appliedToDate ||
+      sortOrder !== "desc"
   );
 
   const columns: DataTableColumn<PlatformAuditLogItem>[] = [
@@ -317,11 +362,13 @@ export function AuditLogExplorer() {
         return (
           <div className="min-w-0">
             <p className="text-sm font-medium text-ink-900 whitespace-nowrap">
-              {roleLabel}
+              {item.actorName ?? roleLabel}
             </p>
-            {suffix && (
-              <p className="font-mono text-[11px] text-ink-400">{suffix}</p>
-            )}
+            <p className="text-[11px] text-ink-500 whitespace-nowrap">
+              {item.actorName ? roleLabel : ""}
+              {item.actorName && suffix ? " · " : ""}
+              {suffix && <span className="font-mono text-ink-400">{suffix}</span>}
+            </p>
           </div>
         );
       },
@@ -479,6 +526,82 @@ export function AuditLogExplorer() {
               className="w-full rounded-xl border border-surface-line bg-surface-soft px-3 py-2 font-mono text-xs text-ink-900 placeholder:font-sans placeholder:text-ink-400 focus:border-forest-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-forest-600/20"
             />
           </div>
+          <div className="space-y-1">
+            <label
+              htmlFor="audit-actor-filter"
+              className="block text-xs font-semibold text-ink-700"
+            >
+              Actor User ID
+            </label>
+            <input
+              id="audit-actor-filter"
+              type="text"
+              value={actorIdInput}
+              onChange={(e) => {
+                setActorIdInput(e.target.value);
+                if (filterError) setFilterError(null);
+              }}
+              maxLength={24}
+              placeholder="24-char ObjectId"
+              className="w-full rounded-xl border border-surface-line bg-surface-soft px-3 py-2 font-mono text-xs text-ink-900 placeholder:font-sans placeholder:text-ink-400 focus:border-forest-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-forest-600/20"
+            />
+          </div>
+          <div className="space-y-1">
+            <label
+              htmlFor="audit-entity-id-filter"
+              className="block text-xs font-semibold text-ink-700"
+            >
+              Entity ID
+            </label>
+            <input
+              id="audit-entity-id-filter"
+              type="text"
+              value={entityIdInput}
+              onChange={(e) => {
+                setEntityIdInput(e.target.value);
+                if (filterError) setFilterError(null);
+              }}
+              maxLength={24}
+              placeholder="24-char ObjectId"
+              className="w-full rounded-xl border border-surface-line bg-surface-soft px-3 py-2 font-mono text-xs text-ink-900 placeholder:font-sans placeholder:text-ink-400 focus:border-forest-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-forest-600/20"
+            />
+          </div>
+          <div className="space-y-1">
+            <label
+              htmlFor="audit-from-date"
+              className="block text-xs font-semibold text-ink-700"
+            >
+              From Date
+            </label>
+            <input
+              id="audit-from-date"
+              type="date"
+              value={fromDateInput}
+              onChange={(e) => {
+                setFromDateInput(e.target.value);
+                if (filterError) setFilterError(null);
+              }}
+              className="w-full rounded-xl border border-surface-line bg-surface-soft px-3 py-2 text-sm text-ink-900 focus:border-forest-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-forest-600/20"
+            />
+          </div>
+          <div className="space-y-1">
+            <label
+              htmlFor="audit-to-date"
+              className="block text-xs font-semibold text-ink-700"
+            >
+              To Date
+            </label>
+            <input
+              id="audit-to-date"
+              type="date"
+              value={toDateInput}
+              onChange={(e) => {
+                setToDateInput(e.target.value);
+                if (filterError) setFilterError(null);
+              }}
+              className="w-full rounded-xl border border-surface-line bg-surface-soft px-3 py-2 text-sm text-ink-900 focus:border-forest-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-forest-600/20"
+            />
+          </div>
         </div>
 
         {filterError && (
@@ -494,7 +617,14 @@ export function AuditLogExplorer() {
           >
             Apply filters
           </button>
-          {(hasActiveFilters || actionInput || entityInput || ngoIdInput) && (
+          {(hasActiveFilters ||
+            actionInput ||
+            entityInput ||
+            ngoIdInput ||
+            actorIdInput ||
+            entityIdInput ||
+            fromDateInput ||
+            toDateInput) && (
             <button
               type="button"
               onClick={handleClearFilters}

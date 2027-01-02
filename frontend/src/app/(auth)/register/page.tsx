@@ -1,8 +1,13 @@
+import type { Metadata } from "next";
 import { Suspense } from "react";
 import { AuthSplitFrame } from "@/components/public/AuthAndGallery";
 import { AuthLoadingState } from "@/features/auth/components/AuthLoadingState";
 import { GuestOnlyGuard } from "@/features/auth/components/GuestOnlyGuard";
 import { RegisterForm } from "@/features/auth/components/RegisterForm";
+
+export const metadata: Metadata = {
+  title: "Create Account",
+};
 
 export default function RegisterPage() {
   return (

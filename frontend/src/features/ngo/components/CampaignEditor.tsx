@@ -12,6 +12,18 @@ import { ngoApi } from "../services/ngo.api";
 
 const CATEGORIES = Object.keys(CATEGORY_LABELS) as CampaignCategory[];
 
+function isSafeImageUrl(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed) return true;
+  if (trimmed.startsWith("/uploads/")) return !trimmed.includes("..");
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === "https:" || parsed.protocol === "http:";
+  } catch {
+    return false;
+  }
+}
+
 export function CampaignEditor({ campaignId }: { campaignId?: string }) {
   const router = useRouter();
   const { activeNgoId } = useNgoWorkspace();
@@ -28,6 +40,8 @@ export function CampaignEditor({ campaignId }: { campaignId?: string }) {
   const [country, setCountry] = useState("India");
   const [startDate, setStartDate] = useState("");
   const [endDate, setEndDate] = useState("");
+  const [coverImageUrl, setCoverImageUrl] = useState("");
+  const [coverImageAlt, setCoverImageAlt] = useState("");
 
   const [loading, setLoading] = useState(isEdit);
   const [saving, setSaving] = useState(false);
@@ -53,6 +67,11 @@ export function CampaignEditor({ campaignId }: { campaignId?: string }) {
         setCountry(c.location.country);
         setStartDate(c.startDate.slice(0, 10));
         setEndDate(c.endDate.slice(0, 10));
+        const cover = c.images?.find((img) => img.isCover) ?? c.images?.[0];
+        if (cover) {
+          setCoverImageUrl(cover.url);
+          setCoverImageAlt(cover.altText ?? "");
+        }
       })
       .catch((err) => {
         if (active) setError(mapErrorToUserMessage(err));
@@ -79,6 +98,20 @@ export function CampaignEditor({ campaignId }: { campaignId?: string }) {
       setError("End date must be later than start date.");
       return;
     }
+    if (coverImageUrl.trim() && !isSafeImageUrl(coverImageUrl)) {
+      setError("Cover image URL must be a valid http(s):// URL or /uploads/ path.");
+      return;
+    }
+
+    const images = coverImageUrl.trim()
+      ? [
+          {
+            url: coverImageUrl.trim(),
+            ...(coverImageAlt.trim() ? { altText: coverImageAlt.trim() } : {}),
+            isCover: true,
+          },
+        ]
+      : undefined;
 
     setSaving(true);
     try {
@@ -93,6 +126,7 @@ export function CampaignEditor({ campaignId }: { campaignId?: string }) {
           summary: summary.trim(),
           description: description.trim(),
           category,
+          ...(images ? { images } : {}),
           goalAmountMinor: Math.round(goalMajor * 100),
           location,
           startDate: new Date(startDate).toISOString(),
@@ -104,6 +138,7 @@ export function CampaignEditor({ campaignId }: { campaignId?: string }) {
           summary: summary.trim(),
           description: description.trim(),
           category,
+          ...(images ? { images } : {}),
           currency: currency.trim().toUpperCase(),
           goalAmountMinor: Math.round(goalMajor * 100),
           location,
@@ -302,6 +337,34 @@ export function CampaignEditor({ campaignId }: { campaignId?: string }) {
                 className="w-full rounded-xl border border-surface-line bg-surface-soft px-3.5 py-2.5 text-sm"
               />
             </div>
+          </div>
+
+          <div className="space-y-1.5">
+            <label htmlFor="camp-image-url" className="text-sm font-medium text-ink-900">
+              Cover Image URL (optional)
+            </label>
+            <input
+              id="camp-image-url"
+              type="text"
+              value={coverImageUrl}
+              onChange={(e) => setCoverImageUrl(e.target.value)}
+              placeholder="https://example.org/campaign-cover.jpg"
+              className="w-full rounded-xl border border-surface-line bg-surface-soft px-3.5 py-2.5 text-sm"
+            />
+          </div>
+          <div className="space-y-1.5">
+            <label htmlFor="camp-image-alt" className="text-sm font-medium text-ink-900">
+              Cover Image Alt Text (optional)
+            </label>
+            <input
+              id="camp-image-alt"
+              type="text"
+              maxLength={200}
+              value={coverImageAlt}
+              onChange={(e) => setCoverImageAlt(e.target.value)}
+              placeholder="Describe the cover image for accessibility"
+              className="w-full rounded-xl border border-surface-line bg-surface-soft px-3.5 py-2.5 text-sm"
+            />
           </div>
         </div>
 

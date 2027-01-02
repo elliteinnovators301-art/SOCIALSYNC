@@ -290,13 +290,24 @@ export function saveSmtpCredentials(
   acl.restrictToCurrentUser(dirPath, true);
 
   const tmpPath = `${filePath}.${process.pid}.tmp`;
-  fs.writeFileSync(tmpPath, JSON.stringify(envelope, null, 2), {
-    encoding: "utf8",
-    mode: 0o600,
-  });
-  acl.restrictToCurrentUser(tmpPath, false);
-  fs.renameSync(tmpPath, filePath);
-  acl.restrictToCurrentUser(filePath, false);
+  try {
+    fs.writeFileSync(tmpPath, JSON.stringify(envelope, null, 2), {
+      encoding: "utf8",
+      mode: 0o600,
+    });
+    acl.restrictToCurrentUser(tmpPath, false);
+    fs.renameSync(tmpPath, filePath);
+    acl.restrictToCurrentUser(filePath, false);
+  } catch (err) {
+    if (fs.existsSync(tmpPath)) {
+      try {
+        fs.unlinkSync(tmpPath);
+      } catch {
+        // Best-effort cleanup of temp credential file on write/ACL/rename failure.
+      }
+    }
+    throw err;
+  }
 
   return {
     filePath,

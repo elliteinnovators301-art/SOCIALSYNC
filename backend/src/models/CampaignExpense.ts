@@ -131,6 +131,10 @@ campaignExpenseSchema.index(
   { ngoProfileId: 1, verificationStatus: 1 },
   { name: "idx_campaignExpenses_ngo_verification" }
 );
+campaignExpenseSchema.index(
+  { verificationStatus: 1, createdAt: -1 },
+  { name: "idx_campaignExpenses_verification_created" }
+);
 
 export const CampaignExpense: Model<ICampaignExpense> =
   (mongoose.models.CampaignExpense as Model<ICampaignExpense> | undefined) ??

@@ -189,6 +189,13 @@ export const OPPORTUNITY_STATUSES = [
 ] as const;
 export type OpportunityStatus = (typeof OPPORTUNITY_STATUSES)[number];
 
+export const VOLUNTEER_REGISTRATION_MODES = [
+  "INSTANT_CONFIRMATION",
+  "NGO_APPROVAL_REQUIRED",
+] as const;
+export type VolunteerRegistrationMode =
+  (typeof VOLUNTEER_REGISTRATION_MODES)[number];
+
 export const SHIFT_STATUSES = [
   "SCHEDULED",
   "IN_PROGRESS",

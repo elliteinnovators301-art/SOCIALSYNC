@@ -39,6 +39,7 @@ export interface RegisterPayload {
   email: string;
   password: string;
   phone?: string;
+  acceptTerms: boolean;
 }
 
 export interface RegisterResponseData {
@@ -63,6 +64,22 @@ export interface ResetPasswordPayload {
   newPassword: string;
 }
 
+export interface UpdateProfilePayload {
+  fullName?: string;
+  phone?: string | null;
+  avatarUrl?: string | null;
+  location?: {
+    city?: string;
+    state?: string;
+    country?: string;
+  };
+}
+
+export interface ChangePasswordPayload {
+  currentPassword: string;
+  newPassword: string;
+}
+
 export interface LogoutResult {
   serverRevoked: boolean;
   errorMessage?: string;
@@ -84,4 +101,6 @@ export interface AuthContextValue {
   resetPassword: (payload: ResetPasswordPayload) => Promise<string>;
   verifyEmail: (token: string) => Promise<string>;
   resendVerification: (email: string) => Promise<string>;
+  updateProfile?: (payload: UpdateProfilePayload) => Promise<SafeUserDto>;
+  changePassword?: (payload: ChangePasswordPayload) => Promise<string>;
 }

@@ -6,6 +6,9 @@ const SENSITIVE_FIELD_NAMES = [
   "password",
   "passwordHash",
   "token",
+  "rawToken",
+  "tokenHash",
+  "invitationToken",
   "accessToken",
   "refreshToken",
   "resetToken",
@@ -15,6 +18,38 @@ const SENSITIVE_FIELD_NAMES = [
   "SMTP_PASS",
   "smtpPass",
 ] as const;
+
+const SENSITIVE_QUERY_PARAMS = new Set([
+  "token",
+  "rawtoken",
+  "invitationtoken",
+  "resettoken",
+  "accesstoken",
+  "refreshtoken",
+]);
+
+/**
+ * Redacts sensitive token-like query parameters from URLs before logging.
+ */
+export function sanitizeLogUrl(url: string | undefined): string | undefined {
+  if (!url) return url;
+  const qIndex = url.indexOf("?");
+  if (qIndex === -1) return url;
+  const pathPart = url.slice(0, qIndex);
+  const queryPart = url.slice(qIndex + 1);
+  const hashIndex = queryPart.indexOf("#");
+  const rawQuery = hashIndex === -1 ? queryPart : queryPart.slice(0, hashIndex);
+  const hashPart = hashIndex === -1 ? "" : queryPart.slice(hashIndex);
+  const params = new URLSearchParams(rawQuery);
+  let mutated = false;
+  for (const key of Array.from(params.keys())) {
+    if (SENSITIVE_QUERY_PARAMS.has(key.toLowerCase())) {
+      params.set(key, "[REDACTED]");
+      mutated = true;
+    }
+  }
+  return mutated ? `${pathPart}?${params.toString()}${hashPart}` : url;
+}
 
 /**
  * Redacts sensitive keys at top-level (depth 1), depth 2 (*.key), and
@@ -81,7 +116,7 @@ export function createHttpLogger(customLogger: Logger = logger) {
       req: (req: IncomingMessage & { requestId?: string }) => ({
         requestId: req.requestId,
         method: req.method,
-        url: req.url,
+        url: sanitizeLogUrl(req.url),
       }),
       res: (res: ServerResponse) => ({
         statusCode: res.statusCode,
@@ -93,8 +128,8 @@ export function createHttpLogger(customLogger: Logger = logger) {
       return "info";
     },
     customSuccessMessage: (req, res) =>
-      `${req.method} ${req.url} -> ${res.statusCode}`,
+      `${req.method} ${sanitizeLogUrl(req.url)} -> ${res.statusCode}`,
     customErrorMessage: (req, res, err) =>
-      `${req.method} ${req.url} -> ${res.statusCode} (${err.message})`,
+      `${req.method} ${sanitizeLogUrl(req.url)} -> ${res.statusCode} (${err.message})`,
   });
 }

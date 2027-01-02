@@ -42,6 +42,27 @@ export interface UseDialogFocusOptions {
  * - Traps `Tab` and `Shift+Tab` inside `containerRef` (handles single & dynamic controls).
  * - Restores focus to the original trigger on close or unmount while open.
  */
+let openDialogLockCount = 0;
+let prevBodyOverflow = "";
+
+function acquireScrollLock(): () => void {
+  if (typeof document === "undefined") return () => {};
+  if (openDialogLockCount === 0) {
+    prevBodyOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+  }
+  openDialogLockCount += 1;
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    openDialogLockCount = Math.max(0, openDialogLockCount - 1);
+    if (openDialogLockCount === 0) {
+      document.body.style.overflow = prevBodyOverflow;
+    }
+  };
+}
+
 export function useDialogFocus<T extends HTMLElement>(
   containerRef: RefObject<T | null>,
   { open, initialFocusRef }: UseDialogFocusOptions
@@ -82,6 +103,11 @@ export function useDialogFocus<T extends HTMLElement>(
       }
     }
   }, [open, containerRef, initialFocusRef]);
+
+  useEffect(() => {
+    if (!open) return;
+    return acquireScrollLock();
+  }, [open]);
 
   // Restore focus if consumer unmounts the dialog directly while open
   useEffect(() => {

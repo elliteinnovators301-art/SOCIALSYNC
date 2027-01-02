@@ -1,7 +1,8 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
-import { Calendar, Loader2, MapPin, Plus } from "lucide-react";
+import { useSearchParams } from "next/navigation";
+import { AlertCircle, Calendar, Loader2, MapPin, Plus } from "lucide-react";
 import { StatusBadge } from "@/components/common/StatusBadge";
 import { ProgressBar } from "@/components/public/ProgressAndBadge";
 import { EmptyState, ErrorState } from "@/components/public/UiStates";
@@ -12,8 +13,12 @@ import type { TenantOpportunityDto, TenantShiftDto } from "../types/ngo.types";
 
 export function ShiftScheduling() {
   const { activeNgoId } = useNgoWorkspace();
+  const searchParams = useSearchParams();
+  const requestedOppId = (searchParams.get("opportunityId") ?? "").trim();
+
   const [opportunities, setOpportunities] = useState<TenantOpportunityDto[]>([]);
   const [selectedOppId, setSelectedOppId] = useState("");
+  const [requestedOppMissing, setRequestedOppMissing] = useState(false);
   const [shifts, setShifts] = useState<TenantShiftDto[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -31,32 +36,48 @@ export function ShiftScheduling() {
     if (!activeNgoId) return;
     setLoading(true);
     setError(null);
+    setRequestedOppMissing(false);
     try {
       const res = await ngoApi.listOpportunities(activeNgoId, { page: 1, limit: 50 });
       const items = res.data?.items ?? [];
       setOpportunities(items);
-      if (items.length > 0 && !selectedOppId) {
-        setSelectedOppId(items[0]._id);
+      if (requestedOppId) {
+        const matched = items.find((o) => o._id === requestedOppId);
+        if (matched) {
+          setSelectedOppId(matched._id);
+          setRequestedOppMissing(false);
+        } else {
+          setRequestedOppMissing(true);
+          setSelectedOppId(items[0]?._id ?? "");
+        }
+      } else {
+        setSelectedOppId((prev) =>
+          prev && items.some((o) => o._id === prev)
+            ? prev
+            : (items[0]?._id ?? "")
+        );
       }
     } catch (err) {
       setError(mapErrorToUserMessage(err));
     } finally {
       setLoading(false);
     }
-  }, [activeNgoId, selectedOppId]);
+  }, [activeNgoId, requestedOppId]);
 
   const loadShifts = useCallback(async (oppId: string) => {
-    if (!oppId) {
+    if (!activeNgoId || !oppId) {
       setShifts([]);
       return;
     }
     try {
-      const res = await ngoApi.listOpportunityShifts(oppId);
+      const res = await ngoApi.listOpportunityShifts(activeNgoId, oppId);
       setShifts(res.data?.items ?? []);
-    } catch {
+      setError(null);
+    } catch (err) {
       setShifts([]);
+      setError(mapErrorToUserMessage(err));
     }
-  }, []);
+  }, [activeNgoId]);
 
   useEffect(() => {
     void loadOpportunities();
@@ -112,6 +133,18 @@ export function ShiftScheduling() {
 
   return (
     <div className="space-y-6">
+      {requestedOppMissing && (
+        <div
+          role="alert"
+          className="flex items-start gap-2.5 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900"
+        >
+          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" aria-hidden="true" />
+          <span>
+            The requested volunteer opportunity could not be found in this NGO
+            workspace. Showing the default available opportunity instead.
+          </span>
+        </div>
+      )}
       <section className="rounded-3xl border border-surface-line bg-white p-6 space-y-4">
         <div className="space-y-1.5">
           <label htmlFor="shift-opp" className="text-sm font-semibold text-ink-900">
@@ -265,7 +298,11 @@ export function ShiftScheduling() {
                     <span>{s.location}</span>
                   </p>
                   <div className="space-y-1">
-                    <ProgressBar percent={pct} tone="forest" />
+                    <ProgressBar
+                      percent={pct}
+                      label={`${s.title} volunteer capacity: ${s.confirmedCount} of ${s.maxCapacity} confirmed`}
+                      tone="forest"
+                    />
                     <p className="text-xs text-ink-500">
                       {s.confirmedCount} / {s.maxCapacity} confirmed slots
                     </p>

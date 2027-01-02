@@ -4,6 +4,7 @@ import { createMembershipController } from "../controllers/membership.controller
 import { requirePermission } from "../middleware/requirePermission";
 import { createResolveTenantContext } from "../middleware/resolveTenantContext";
 import { validateRequest } from "../middleware/validate";
+import type { DevEmailOutbox } from "../services/devEmailOutbox";
 import {
   createMembershipService,
   type MembershipService,
@@ -25,6 +26,8 @@ export interface CreateMembershipRouterOptions {
   authenticate: RequestHandler;
   membershipService?: MembershipService;
   resolveTenantContext?: RequestHandler;
+  /** Optional development-only in-memory email outbox (never active in production). */
+  devOutbox?: DevEmailOutbox;
 }
 
 /**
@@ -36,7 +39,10 @@ export function createMembershipRouter(
 ): Router {
   const router = Router();
   const membershipService =
-    options.membershipService ?? createMembershipService();
+    options.membershipService ??
+    createMembershipService({
+      ...(options.devOutbox ? { devOutbox: options.devOutbox } : {}),
+    });
   const controller = createMembershipController(membershipService);
   const resolveTenant =
     options.resolveTenantContext ?? createResolveTenantContext();

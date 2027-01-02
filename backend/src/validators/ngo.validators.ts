@@ -100,6 +100,10 @@ export const auditLogsQuerySchema = paginationQuerySchema.extend({
   action: z.string().trim().max(100).optional(),
   entityType: z.string().trim().max(80).optional(),
   ngoProfileId: objectIdSchema.optional(),
+  actorUserId: objectIdSchema.optional(),
+  entityId: objectIdSchema.optional(),
+  fromDate: z.coerce.date().optional(),
+  toDate: z.coerce.date().optional(),
 });
 
 export const adminListUsersQuerySchema = paginationQuerySchema.extend({
@@ -109,6 +113,7 @@ export const adminListUsersQuerySchema = paginationQuerySchema.extend({
   accountStatus: z
     .enum(["ACTIVE", "PENDING_VERIFICATION", "SUSPENDED", "DEACTIVATED"])
     .optional(),
+  search: z.string().trim().max(120).optional(),
 });
 
 export const updateUserPlatformRoleSchema = z

@@ -6,6 +6,7 @@ import { ArrowLeft, CheckCircle2, Loader2, Send } from "lucide-react";
 import { StatusBadge } from "@/components/common/StatusBadge";
 import { ProgressBar } from "@/components/public/ProgressAndBadge";
 import { EmptyState, ErrorState } from "@/components/public/UiStates";
+import { CampaignConsentsPanel } from "@/features/consents/components/CampaignConsentsPanel";
 import { mapErrorToUserMessage } from "@/lib/api/api-client";
 import {
   computeProgressPercent,
@@ -20,7 +21,13 @@ import type {
 } from "../types/ngo.types";
 
 export function CampaignUpdatesManager({ campaignId }: { campaignId: string }) {
-  const { activeNgoId } = useNgoWorkspace();
+  const { activeNgoId, memberships } = useNgoWorkspace();
+  const activeRole =
+    memberships.find((m) => m.ngoProfileId === activeNgoId)?.role ?? null;
+  const canManageConsents =
+    activeRole === "NGO_OWNER" ||
+    activeRole === "NGO_ADMIN" ||
+    activeRole === "CAMPAIGN_MANAGER";
   const [campaign, setCampaign] = useState<TenantCampaignDto | null>(null);
   const [updates, setUpdates] = useState<SafeCampaignUpdateDto[]>([]);
   const [loading, setLoading] = useState(true);
@@ -30,6 +37,7 @@ export function CampaignUpdatesManager({ campaignId }: { campaignId: string }) {
   const [milestoneLabel, setMilestoneLabel] = useState("");
   const [description, setDescription] = useState("");
   const [mediaUrl, setMediaUrl] = useState("");
+  const [selectedConsentIds, setSelectedConsentIds] = useState<string[]>([]);
   const [submitting, setSubmitting] = useState(false);
   const [formMsg, setFormMsg] = useState<string | null>(null);
   const [formErr, setFormErr] = useState<string | null>(null);
@@ -52,6 +60,7 @@ export function CampaignUpdatesManager({ campaignId }: { campaignId: string }) {
   }, [activeNgoId, campaignId]);
 
   useEffect(() => {
+    setSelectedConsentIds([]);
     void loadData();
   }, [loadData]);
 
@@ -67,6 +76,9 @@ export function CampaignUpdatesManager({ campaignId }: { campaignId: string }) {
         description: description.trim(),
         ...(milestoneLabel.trim() ? { milestoneLabel: milestoneLabel.trim() } : {}),
         ...(mediaUrl.trim() ? { mediaUrls: [mediaUrl.trim()] } : {}),
+        ...(canManageConsents && selectedConsentIds.length > 0
+          ? { consentRecordIds: selectedConsentIds }
+          : {}),
       });
       if (res.data?.update) {
         setUpdates((prev) => [res.data!.update, ...prev]);
@@ -75,6 +87,7 @@ export function CampaignUpdatesManager({ campaignId }: { campaignId: string }) {
       setMilestoneLabel("");
       setDescription("");
       setMediaUrl("");
+      setSelectedConsentIds([]);
       setFormMsg("Progress update published.");
     } catch (err) {
       setFormErr(mapErrorToUserMessage(err));
@@ -175,6 +188,11 @@ export function CampaignUpdatesManager({ campaignId }: { campaignId: string }) {
           aria-label="Supporting media URL"
           className="w-full rounded-xl border border-surface-line bg-surface-soft px-3.5 py-2.5 text-sm"
         />
+        {canManageConsents && selectedConsentIds.length > 0 && (
+          <p className="text-xs font-medium text-forest-800" role="status">
+            {selectedConsentIds.length} active beneficiary consent record(s) linked to this update.
+          </p>
+        )}
         <div className="flex justify-end">
           <button
             type="submit"
@@ -186,6 +204,23 @@ export function CampaignUpdatesManager({ campaignId }: { campaignId: string }) {
           </button>
         </div>
       </form>
+
+      {canManageConsents && activeNgoId && (
+        <CampaignConsentsPanel
+          campaignId={campaignId}
+          ngoId={activeNgoId}
+          allowRecord={true}
+          selectedConsentIds={selectedConsentIds}
+          onToggleSelectConsentId={(id) =>
+            setSelectedConsentIds((prev) =>
+              prev.includes(id)
+                ? prev.filter((item) => item !== id)
+                : [...prev, id]
+            )
+          }
+          title="Beneficiary Consents for Campaign Updates"
+        />
+      )}
 
       <section className="space-y-3">
         <h3 className="text-lg font-bold text-ink-900">

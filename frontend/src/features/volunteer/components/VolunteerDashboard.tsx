@@ -143,10 +143,10 @@ export function VolunteerDashboard() {
         return (
           <div className="min-w-0">
             <p className="font-semibold text-ink-900 line-clamp-1">
-              {opp?.title ?? `Opportunity #${item.opportunityId.slice(-6)}`}
+              {item.opportunityTitle ?? opp?.title ?? "Opportunity unavailable"}
             </p>
             <p className="text-xs text-ink-500">
-              Shift ID: <code className="text-[11px]">{item.shiftId.slice(-8)}</code>
+              {item.shiftTitle ?? "Shift unavailable"}
             </p>
           </div>
         );

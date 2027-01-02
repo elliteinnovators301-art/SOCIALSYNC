@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
@@ -11,11 +11,14 @@ import {
   ClipboardCheck,
   ClipboardList,
   FileBarChart2,
+  Gift,
   HandCoins,
   LayoutDashboard,
   Megaphone,
+  PackageCheck,
   Receipt,
   User,
+  UserPlus,
   Users,
 } from "lucide-react";
 import {
@@ -25,12 +28,11 @@ import {
 import { StatusBadge } from "@/components/common/StatusBadge";
 import { EmptyState, ErrorState } from "@/components/public/UiStates";
 import { AuthGuard } from "@/features/auth/components/AuthGuard";
-import { useAuth } from "@/features/auth/hooks/useAuth";
+import { NotificationBellButton } from "@/features/notifications/components/NotificationBellButton";
 import {
   NgoWorkspaceProvider,
   useNgoWorkspace,
 } from "../context/NgoWorkspaceContext";
-import { ngoApi } from "../services/ngo.api";
 
 interface PageMeta {
   title: string;
@@ -124,6 +126,20 @@ function resolveNgoHeader(pathname: string | null): PageMeta {
         "Define urgent supply quantities, deadlines, and service locations.",
     };
   }
+  if (pathname.startsWith("/ngo/contributions")) {
+    return {
+      title: "Contributions & Pledges",
+      description:
+        "Track in-kind pledges and linked sandbox donation contributions against NGO requirements.",
+    };
+  }
+  if (pathname.startsWith("/ngo/fulfillments")) {
+    return {
+      title: "Requirement Fulfillments",
+      description:
+        "Submit completed deliveries for independent moderation verification and track verification outcomes.",
+    };
+  }
   if (pathname.startsWith("/ngo/resources")) {
     return {
       title: "Resource Inventory & Redistribution",
@@ -145,6 +161,13 @@ function resolveNgoHeader(pathname: string | null): PageMeta {
         "Draft and submit outcome-based impact reports for moderation and public transparency.",
     };
   }
+  if (pathname.startsWith("/ngo/team")) {
+    return {
+      title: "Team & Invitations",
+      description:
+        "Manage NGO member roles, pending invitations, and workspace ownership transfer.",
+    };
+  }
   return {
     title: "NGO Admin Workspace",
     description: "Manage your NGO operations on SOCIALSYNC.",
@@ -153,53 +176,80 @@ function resolveNgoHeader(pathname: string | null): PageMeta {
 
 function NgoShellInner({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
-  const { isAuthenticated } = useAuth();
   const { memberships, activeNgoId, activeNgo, loading, error, setActiveNgoId, refreshWorkspace } =
     useNgoWorkspace();
-  const [unreadCount, setUnreadCount] = useState(0);
-
-  useEffect(() => {
-    if (!isAuthenticated) return;
-    let active = true;
-    ngoApi
-      .getUnreadNotificationCount()
-      .then((res) => {
-        if (active && typeof res.data?.unreadCount === "number") {
-          setUnreadCount(res.data.unreadCount);
-        }
-      })
-      .catch(() => {});
-    return () => {
-      active = false;
-    };
-  }, [isAuthenticated]);
 
   const meta = resolveNgoHeader(pathname);
+  const activeMembership = memberships.find((m) => m.ngoProfileId === activeNgoId);
+  const activeRole = activeMembership?.role ?? null;
+  const isOwnerOrAdmin = activeRole === "NGO_OWNER" || activeRole === "NGO_ADMIN";
+  const canManageTeam = isOwnerOrAdmin;
+  const canReadDonations = isOwnerOrAdmin || activeRole === "FINANCE_MANAGER";
+  const canManageVolunteers = isOwnerOrAdmin || activeRole === "COORDINATOR";
+  const canManageRequirements = isOwnerOrAdmin || activeRole === "COORDINATOR";
+  const canReadContributions =
+    isOwnerOrAdmin ||
+    activeRole === "COORDINATOR" ||
+    activeRole === "FINANCE_MANAGER";
+  const canManageFulfillments =
+    isOwnerOrAdmin ||
+    activeRole === "COORDINATOR" ||
+    activeRole === "FINANCE_MANAGER";
+  const canManageResources = isOwnerOrAdmin || activeRole === "COORDINATOR";
+  const canManageExpenses = isOwnerOrAdmin || activeRole === "FINANCE_MANAGER";
+  const canReadImpactReports =
+    isOwnerOrAdmin ||
+    activeRole === "CAMPAIGN_MANAGER" ||
+    activeRole === "FINANCE_MANAGER";
 
   const navItems: DashboardNavItem[] = [
     { label: "Dashboard", href: "/ngo", icon: LayoutDashboard, exact: true },
     { label: "NGO Profile & Verify", href: "/ngo/profile", icon: Building2 },
+    ...(canManageTeam
+      ? [{ label: "Team & Invitations", href: "/ngo/team", icon: UserPlus }]
+      : []),
     { label: "Campaigns", href: "/ngo/campaigns", icon: Megaphone },
-    { label: "Donations", href: "/ngo/donations", icon: HandCoins },
-    { label: "Opportunities", href: "/ngo/volunteers/opportunities", icon: Users },
-    { label: "Shift Scheduling", href: "/ngo/volunteers/shifts", icon: CalendarClock },
-    { label: "Registrations & Attendance", href: "/ngo/volunteers/registrations", icon: ClipboardCheck },
-    { label: "Requirements", href: "/ngo/requirements", icon: ClipboardList },
-    { label: "Resource Inventory", href: "/ngo/resources", icon: Boxes },
-    { label: "Expenses", href: "/ngo/expenses", icon: Receipt },
-    { label: "Impact Reports", href: "/ngo/impact-reports", icon: FileBarChart2 },
+    ...(canReadDonations
+      ? [{ label: "Donations", href: "/ngo/donations", icon: HandCoins }]
+      : []),
+    ...(canManageVolunteers
+      ? [
+          { label: "Opportunities", href: "/ngo/volunteers/opportunities", icon: Users },
+          { label: "Shift Scheduling", href: "/ngo/volunteers/shifts", icon: CalendarClock },
+          { label: "Registrations & Attendance", href: "/ngo/volunteers/registrations", icon: ClipboardCheck },
+        ]
+      : []),
+    ...(canManageRequirements
+      ? [{ label: "Requirements", href: "/ngo/requirements", icon: ClipboardList }]
+      : []),
+    ...(canReadContributions
+      ? [{ label: "Contributions", href: "/ngo/contributions", icon: Gift }]
+      : []),
+    ...(canManageFulfillments
+      ? [{ label: "Fulfillments", href: "/ngo/fulfillments", icon: PackageCheck }]
+      : []),
+    ...(canManageResources
+      ? [{ label: "Resource Inventory", href: "/ngo/resources", icon: Boxes }]
+      : []),
+    ...(canManageExpenses
+      ? [{ label: "Expenses", href: "/ngo/expenses", icon: Receipt }]
+      : []),
+    ...(canReadImpactReports
+      ? [{ label: "Impact Reports", href: "/ngo/impact-reports", icon: FileBarChart2 }]
+      : []),
   ];
 
   const secondaryNavItems: DashboardNavItem[] = [
+    { label: "Notifications", href: "/notifications", icon: Bell, exact: true },
     { label: "My Account", href: "/account", icon: User, exact: true },
   ];
 
   const headerActions = (
-    <div className="flex items-center gap-2">
+    <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
       {activeNgo && (
         <StatusBadge
           status={activeNgo.verificationStatus}
-          className="hidden sm:inline-flex"
+          className="px-2 text-[11px] sm:px-2.5 sm:text-xs"
         />
       )}
       {memberships.length > 1 && (
@@ -211,18 +261,12 @@ function NgoShellInner({ children }: { children: React.ReactNode }) {
         >
           {memberships.map((m) => (
             <option key={m.id} value={m.ngoProfileId}>
-              NGO #{m.ngoProfileId.slice(-6)}
+              {m.organizationName ?? "NGO Workspace"}
             </option>
           ))}
         </select>
       )}
-      <span
-        aria-label={`${unreadCount} unread notifications`}
-        className="inline-flex items-center gap-1.5 rounded-xl border border-surface-line bg-surface-soft px-3 py-2 text-xs font-semibold text-ink-700"
-      >
-        <Bell className="h-3.5 w-3.5 text-forest-700" aria-hidden="true" />
-        <span>{unreadCount}</span>
-      </span>
+      <NotificationBellButton />
     </div>
   );
 

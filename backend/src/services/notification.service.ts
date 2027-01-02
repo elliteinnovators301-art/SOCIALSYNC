@@ -22,6 +22,7 @@ const createNotificationInputSchema = z
       .trim()
       .refine(isValidObjectIdString, "relatedEntityId must be a valid ObjectId")
       .optional(),
+    dedupeKey: z.string().trim().min(1).max(200).optional(),
   })
   .strict();
 
@@ -50,6 +51,7 @@ export interface NotificationRepository {
     message: string;
     relatedEntityType?: string;
     relatedEntityId?: Types.ObjectId;
+    dedupeKey?: string;
     isRead: false;
   }): Promise<INotification & { _id: { toString(): string } }>;
   insertMany(
@@ -60,6 +62,7 @@ export interface NotificationRepository {
       message: string;
       relatedEntityType?: string;
       relatedEntityId?: Types.ObjectId;
+      dedupeKey?: string;
       isRead: false;
     }>
   ): Promise<Array<INotification & { _id: { toString(): string } }>>;
@@ -82,7 +85,69 @@ function createMongooseNotificationRepo(): NotificationRepository {
   };
 }
 
-function toSafeNotificationDto(
+/**
+ * Builds a deterministic, bounded deduplication key for persistent DB-level
+ * notification idempotency across retries and concurrent transitions.
+ */
+export function buildNotificationDedupeKey(
+  ...parts: ReadonlyArray<string | number>
+): string {
+  const raw = parts
+    .map((part) => String(part).trim().replace(/\s+/g, "_"))
+    .filter((part) => part.length > 0)
+    .join(":");
+  return raw.slice(0, 200);
+}
+
+function isDuplicateKeyError(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const code = (err as { code?: unknown }).code;
+  return code === 11000;
+}
+
+interface BulkWriteErrorLike {
+  code?: unknown;
+  writeErrors?: Array<{ code?: unknown }>;
+  insertedDocs?: unknown[];
+  result?: { insertedCount?: unknown; nInserted?: unknown };
+}
+
+function analyzeBulkDuplicateError(err: unknown): {
+  allDuplicates: boolean;
+  insertedCount: number;
+  nonDuplicateErrorCount: number;
+} | null {
+  if (!err || typeof err !== "object") return null;
+  const bulk = err as BulkWriteErrorLike;
+  const writeErrors = Array.isArray(bulk.writeErrors) ? bulk.writeErrors : null;
+
+  const insertedCount = Array.isArray(bulk.insertedDocs)
+    ? bulk.insertedDocs.length
+    : typeof bulk.result?.insertedCount === "number"
+      ? bulk.result.insertedCount
+      : typeof bulk.result?.nInserted === "number"
+        ? bulk.result.nInserted
+        : 0;
+
+  if (writeErrors && writeErrors.length > 0) {
+    const nonDuplicateErrorCount = writeErrors.filter(
+      (we) => we?.code !== 11000
+    ).length;
+    return {
+      allDuplicates: nonDuplicateErrorCount === 0,
+      insertedCount,
+      nonDuplicateErrorCount,
+    };
+  }
+
+  if (bulk.code === 11000) {
+    return { allDuplicates: true, insertedCount, nonDuplicateErrorCount: 0 };
+  }
+
+  return null;
+}
+
+export function toSafeNotificationDto(
   doc: INotification & { _id: { toString(): string } }
 ): SafeNotificationDto {
   return {
@@ -113,6 +178,7 @@ function toPersistencePayload(parsed: CreateNotificationInput) {
     ...(parsed.relatedEntityId
       ? { relatedEntityId: new Types.ObjectId(parsed.relatedEntityId) }
       : {}),
+    ...(parsed.dedupeKey ? { dedupeKey: parsed.dedupeKey } : {}),
     isRead: false as const,
   };
 }
@@ -178,6 +244,13 @@ export function createNotificationService(deps: NotificationServiceDeps = {}) {
         const created = await repo.create(toPersistencePayload(parsed.data));
         return toSafeNotificationDto(created);
       } catch (err) {
+        if (isDuplicateKeyError(err)) {
+          logger.debug(
+            { type: input?.type },
+            "Deduplicated duplicate post-commit notification"
+          );
+          return null;
+        }
         logger.warn(
           {
             type: input?.type,
@@ -190,8 +263,10 @@ export function createNotificationService(deps: NotificationServiceDeps = {}) {
     },
 
     /**
-     * Non-throwing post-commit bulk emitter. Deduplicates recipients and ignores
-     * individual invalid entries so valid recipients still receive notifications.
+     * Non-throwing post-commit bulk emitter. Deduplicates recipients in-batch
+     * and relies on sparse unique `dedupeKey` for cross-request DB idempotency.
+     * Ignores individual invalid entries and duplicate-key collisions safely so
+     * valid non-duplicate recipients still receive notifications.
      */
     async emitBulkNotificationsSafe(
       inputs: readonly CreateNotificationInput[]
@@ -204,7 +279,9 @@ export function createNotificationService(deps: NotificationServiceDeps = {}) {
       for (const item of inputs) {
         const parsed = createNotificationInputSchema.safeParse(item);
         if (!parsed.success) continue;
-        const dedupeKey = `${parsed.data.recipientUserId}:${parsed.data.type}:${parsed.data.relatedEntityId ?? ""}`;
+        const dedupeKey =
+          parsed.data.dedupeKey ??
+          `${parsed.data.recipientUserId}:${parsed.data.type}:${parsed.data.relatedEntityId ?? ""}`;
         if (seenRecipients.has(dedupeKey)) continue;
         seenRecipients.add(dedupeKey);
         validPayloads.push(toPersistencePayload(parsed.data));
@@ -216,6 +293,28 @@ export function createNotificationService(deps: NotificationServiceDeps = {}) {
         const inserted = await repo.insertMany(validPayloads);
         return inserted.length;
       } catch (err) {
+        const bulkDup = analyzeBulkDuplicateError(err);
+        if (bulkDup) {
+          if (bulkDup.allDuplicates) {
+            logger.debug(
+              {
+                attempted: validPayloads.length,
+                insertedCount: bulkDup.insertedCount,
+              },
+              "Deduplicated post-commit bulk notifications"
+            );
+            return bulkDup.insertedCount;
+          }
+          logger.warn(
+            {
+              attempted: validPayloads.length,
+              insertedCount: bulkDup.insertedCount,
+              nonDuplicateErrorCount: bulkDup.nonDuplicateErrorCount,
+            },
+            "Post-commit bulk notification emission partially failed"
+          );
+          return bulkDup.insertedCount;
+        }
         logger.warn(
           {
             attempted: validPayloads.length,

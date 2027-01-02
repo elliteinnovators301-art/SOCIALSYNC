@@ -278,6 +278,12 @@ describe("Module 3 — VolunteerDashboard", () => {
 
 describe("Module 3 — VolunteerOpportunities", () => {
   it("renders open opportunities with rule-based match badge", async () => {
+    const approvalOpp: VolunteerOpportunityDto = {
+      ...sampleOpportunity,
+      _id: "676f1234567890abcdef1002",
+      title: "Field Triage Screening",
+      registrationMode: "NGO_APPROVAL_REQUIRED",
+    };
     vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
       const url = String(input);
       if (url.includes("/volunteers/me/profile")) {
@@ -285,7 +291,7 @@ describe("Module 3 — VolunteerOpportunities", () => {
           jsonResponse({ success: true, message: "ok", data: { profile: sampleProfile } })
         );
       }
-      return Promise.resolve(paginatedResponse([sampleOpportunity], 1));
+      return Promise.resolve(paginatedResponse([sampleOpportunity, approvalOpp], 2));
     });
 
     render(
@@ -296,17 +302,22 @@ describe("Module 3 — VolunteerOpportunities", () => {
 
     await waitFor(() => {
       expect(screen.getByText("Mobile Health Camp Support")).toBeInTheDocument();
+      expect(screen.getByText("Field Triage Screening")).toBeInTheDocument();
     });
-    expect(screen.getByText("100% match")).toBeInTheDocument();
+    expect(screen.getAllByText("100% match").length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText("Instant Confirmation")).toBeInTheDocument();
+    expect(screen.getByText("Approval Required")).toBeInTheDocument();
   });
 });
 
 describe("Module 3 — OpportunityDetails", () => {
   it("enforces full-capacity shifts and registers for an available shift", async () => {
     const user = userEvent.setup();
+    let capturedRegisterInit: RequestInit | undefined;
     vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
       const url = String(input);
       if (init?.method === "POST" && url.includes("/register")) {
+        capturedRegisterInit = init;
         return Promise.resolve(
           jsonResponse(
             {
@@ -317,6 +328,7 @@ describe("Module 3 — OpportunityDetails", () => {
                   ...sampleRegistration,
                   _id: "reg-new",
                   shiftId: sampleShifts[0]._id,
+                  status: "APPROVED",
                 },
               },
             },
@@ -354,6 +366,10 @@ describe("Module 3 — OpportunityDetails", () => {
       expect(screen.getByText("Morning Setup Shift")).toBeInTheDocument();
     });
 
+    // Legacy opportunity without registrationMode displays Instant Confirmation default
+    expect(screen.getByText("Instant Confirmation")).toBeInTheDocument();
+    expect(screen.getByText("3")).toBeInTheDocument();
+
     expect(
       screen.getByRole("button", { name: /Shift Full/i })
     ).toBeDisabled();
@@ -366,6 +382,93 @@ describe("Module 3 — OpportunityDetails", () => {
         screen.getByText(/You are registered for "Morning Setup Shift"/i)
       ).toBeInTheDocument();
     });
+
+    // Must never send client-controlled initialStatus
+    expect(capturedRegisterInit?.body).toBeUndefined();
+    // APPROVED increments local confirmedCount (3 -> 4)
+    expect(screen.getAllByText(/Capacity:/i)[0].textContent).toContain("4 / 5 confirmed");
+  });
+
+  it("handles NGO_APPROVAL_REQUIRED without sending initialStatus, without incrementing confirmedCount, and labels PENDING as Pending Approval", async () => {
+    const user = userEvent.setup();
+    let capturedRegisterInit: RequestInit | undefined;
+    const approvalOpp: VolunteerOpportunityDto = {
+      ...sampleOpportunity,
+      _id: "676f1234567890abcdef1009",
+      registrationMode: "NGO_APPROVAL_REQUIRED",
+    };
+
+    vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
+      const url = String(input);
+      if (init?.method === "POST" && url.includes("/register")) {
+        capturedRegisterInit = init;
+        return Promise.resolve(
+          jsonResponse(
+            {
+              success: true,
+              message: "Volunteer registration submitted for NGO approval",
+              data: {
+                registration: {
+                  ...sampleRegistration,
+                  _id: "reg-pending-1",
+                  opportunityId: approvalOpp._id,
+                  shiftId: sampleShifts[0]._id,
+                  status: "PENDING",
+                  approvedAt: undefined,
+                },
+              },
+            },
+            201
+          )
+        );
+      }
+      if (url.includes(`/opportunities/${approvalOpp._id}`)) {
+        return Promise.resolve(
+          jsonResponse({
+            success: true,
+            message: "ok",
+            data: { opportunity: approvalOpp, shifts: sampleShifts },
+          })
+        );
+      }
+      if (url.includes("/volunteers/me/profile")) {
+        return Promise.resolve(
+          jsonResponse({ success: true, message: "ok", data: { profile: sampleProfile } })
+        );
+      }
+      if (url.includes("/volunteers/me/registrations")) {
+        return Promise.resolve(paginatedResponse([], 0));
+      }
+      return Promise.resolve(jsonResponse({ success: true, message: "ok" }));
+    });
+
+    render(
+      <AuthContext.Provider value={makeAuth("VOLUNTEER")}>
+        <OpportunityDetails opportunityId={approvalOpp._id} />
+      </AuthContext.Provider>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("NGO Approval Required")).toBeInTheDocument();
+    });
+    expect(
+      screen.getByText(/does not reserve a shift slot until an NGO administrator approves it/i)
+    ).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: /Apply for Shift/i }));
+    await user.click(screen.getByRole("button", { name: /Submit Application/i }));
+
+    await waitFor(() => {
+      expect(
+        screen.getByText(/application for "Morning Setup Shift" is pending NGO approval/i)
+      ).toBeInTheDocument();
+    });
+
+    expect(capturedRegisterInit?.body).toBeUndefined();
+    // PENDING must NOT increment confirmedCount (stays 3 / 5)
+    expect(screen.getAllByText(/Capacity:/i)[0].textContent).toContain("3 / 5 confirmed");
+    // Must show Pending Approval, not Registered
+    expect(screen.getByText("Pending Approval")).toBeInTheDocument();
   });
 });
 

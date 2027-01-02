@@ -1,11 +1,15 @@
 import type { Metadata } from "next";
+import { NotificationProvider } from "@/features/notifications/context/NotificationProvider";
 import { AuthProvider } from "@/providers/AuthProvider";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "SOCIALSYNC — Account Access",
+  title: {
+    default: "SOCIALSYNC — NGO Coordination & Impact Platform",
+    template: "%s | SOCIALSYNC",
+  },
   description:
-    "Connecting Needs. Creating Impact. Sign in or create an account on the SOCIALSYNC NGO coordination platform.",
+    "Connecting Needs. Creating Impact. Discover verified NGOs, transparent campaigns, and volunteer opportunities on SOCIALSYNC.",
 };
 
 export default function RootLayout({
@@ -14,7 +18,9 @@ export default function RootLayout({
   return (
     <html lang="en">
       <body className="min-h-screen font-sans bg-slate-50 text-navy-950">
-        <AuthProvider>{children}</AuthProvider>
+        <AuthProvider>
+          <NotificationProvider>{children}</NotificationProvider>
+        </AuthProvider>
       </body>
     </html>
   );

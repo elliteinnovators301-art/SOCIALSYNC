@@ -24,21 +24,46 @@ export function FilterTabs<T extends string = string>({
   ariaLabel = "Filter options",
   className = "",
 }: FilterTabsProps<T>) {
+  const handleKeyDown = (
+    event: React.KeyboardEvent<HTMLButtonElement>,
+    index: number
+  ) => {
+    if (options.length === 0) return;
+    let nextIndex: number | null = null;
+    if (event.key === "ArrowRight") {
+      nextIndex = (index + 1) % options.length;
+    } else if (event.key === "ArrowLeft") {
+      nextIndex = (index - 1 + options.length) % options.length;
+    } else if (event.key === "Home") {
+      nextIndex = 0;
+    } else if (event.key === "End") {
+      nextIndex = options.length - 1;
+    }
+    if (nextIndex === null) return;
+    event.preventDefault();
+    onChange(options[nextIndex].value);
+    const parent = event.currentTarget.parentElement;
+    const tabs = parent?.querySelectorAll<HTMLButtonElement>('[role="tab"]');
+    tabs?.[nextIndex]?.focus();
+  };
+
   return (
     <div
       role="tablist"
       aria-label={ariaLabel}
       className={`flex items-center gap-1.5 overflow-x-auto pb-1 ${className}`}
     >
-      {options.map((opt) => {
+      {options.map((opt, idx) => {
         const selected = opt.value === value;
         return (
           <button
             key={opt.value}
             type="button"
             role="tab"
+            tabIndex={selected ? 0 : -1}
             aria-selected={selected}
             onClick={() => onChange(opt.value)}
+            onKeyDown={(e) => handleKeyDown(e, idx)}
             className={`inline-flex shrink-0 items-center gap-2 rounded-xl border px-3.5 py-2 text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-forest-600/40 sm:text-sm ${
               selected
                 ? "border-forest-200 bg-forest-50 text-forest-700"

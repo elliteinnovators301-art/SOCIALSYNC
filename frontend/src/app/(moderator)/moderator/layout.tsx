@@ -1,8 +1,9 @@
+import type { Metadata } from "next";
 import React from "react";
 import { ModeratorLayoutClient } from "@/features/moderator/components/ModeratorLayoutClient";
 
-export const metadata = {
-  title: "SOCIALSYNC — Moderator Workspace",
+export const metadata: Metadata = {
+  title: "Moderator Workspace",
 };
 
 export default function ModeratorLayout({

@@ -1,8 +1,9 @@
+import type { Metadata } from "next";
 import React from "react";
 import { DonorLayoutClient } from "@/features/donor/components/DonorLayoutClient";
 
-export const metadata = {
-  title: "SOCIALSYNC — Donor Workspace",
+export const metadata: Metadata = {
+  title: "Donor Workspace",
 };
 
 export default function DonorLayout({

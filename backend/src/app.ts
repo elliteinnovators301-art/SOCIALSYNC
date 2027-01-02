@@ -188,7 +188,13 @@ export function createApp(options: CreateAppOptions): Express {
 
     // Core platform & multi-NGO tenant routers
     app.use("/api/v1/ngos", createNgoRouter({ authenticate }));
-    app.use("/api/v1", createMembershipRouter({ authenticate }));
+    app.use(
+      "/api/v1",
+      createMembershipRouter({
+        authenticate,
+        ...(devOutbox ? { devOutbox } : {}),
+      })
+    );
     app.use("/api/v1", createPlatformRouter({ authenticate }));
     app.use("/api/v1", createCampaignRouter({ authenticate }));
     app.use("/api/v1", createDonationRouter({ authenticate }));

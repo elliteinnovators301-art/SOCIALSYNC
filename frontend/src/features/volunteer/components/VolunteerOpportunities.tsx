@@ -270,7 +270,20 @@ export function VolunteerOpportunities() {
               >
                 <div className="flex items-start justify-between gap-2">
                   <div className="space-y-1 min-w-0">
-                    <StatusBadge status={opp.status} showIcon={false} />
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <StatusBadge status={opp.status} showIcon={false} />
+                      <span
+                        className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-semibold ${
+                          opp.registrationMode === "NGO_APPROVAL_REQUIRED"
+                            ? "border-amber-200 bg-amber-50 text-amber-800"
+                            : "border-forest-200 bg-forest-50 text-forest-700"
+                        }`}
+                      >
+                        {opp.registrationMode === "NGO_APPROVAL_REQUIRED"
+                          ? "Approval Required"
+                          : "Instant Confirmation"}
+                      </span>
+                    </div>
                     <h2 className="text-base font-bold text-ink-900 line-clamp-2 pt-1">
                       {opp.title}
                     </h2>

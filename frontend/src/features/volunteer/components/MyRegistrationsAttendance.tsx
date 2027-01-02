@@ -125,7 +125,9 @@ export function MyRegistrationsAttendance() {
       if (res.data?.registration) {
         setRegistrations((prev) =>
           prev.map((item) =>
-            item._id === withdrawTarget._id ? res.data!.registration : item
+            item._id === withdrawTarget._id
+              ? { ...item, ...res.data!.registration }
+              : item
           )
         );
       }
@@ -150,10 +152,10 @@ export function MyRegistrationsAttendance() {
             href={`/volunteer/opportunities/${item.opportunityId}`}
             className="font-semibold text-forest-700 hover:underline"
           >
-            Opportunity #{item.opportunityId.slice(-6)}
+            {item.opportunityTitle ?? "Opportunity unavailable"}
           </Link>
           <p className="text-xs text-ink-500">
-            Shift ID: <code className="text-[11px]">{item.shiftId.slice(-8)}</code>
+            {item.shiftTitle ?? "Shift unavailable"}
           </p>
         </div>
       ),
@@ -195,11 +197,14 @@ export function MyRegistrationsAttendance() {
       key: "shift",
       header: "Shift",
       render: (item) => (
-        <span className="text-xs font-medium text-ink-900">
-          <code className="rounded bg-surface-soft px-1.5 py-0.5 text-[11px]">
-            {item.shiftId.slice(-8)}
-          </code>
-        </span>
+        <div className="space-y-0.5 text-xs">
+          <p className="font-semibold text-ink-900">
+            {item.shiftTitle ?? "Shift unavailable"}
+          </p>
+          {item.opportunityTitle && (
+            <p className="text-ink-500">{item.opportunityTitle}</p>
+          )}
+        </div>
       ),
     },
     {

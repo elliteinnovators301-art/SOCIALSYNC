@@ -30,7 +30,26 @@ import { ngoApi } from "../services/ngo.api";
 import type { TenantCampaignDto, TenantDonationDto } from "../types/ngo.types";
 
 export function NgoDashboard() {
-  const { activeNgoId, activeNgo } = useNgoWorkspace();
+  const { memberships, activeNgoId, activeNgo } = useNgoWorkspace();
+  const activeRole =
+    memberships.find((m) => m.ngoProfileId === activeNgoId)?.role ?? null;
+  const isOwnerOrAdmin =
+    activeRole === "NGO_OWNER" || activeRole === "NGO_ADMIN";
+  const canReadDonations =
+    isOwnerOrAdmin || activeRole === "FINANCE_MANAGER";
+  const canManageRequirements =
+    isOwnerOrAdmin || activeRole === "COORDINATOR";
+  const canManageVolunteers =
+    isOwnerOrAdmin || activeRole === "COORDINATOR";
+  const canManageExpenses =
+    isOwnerOrAdmin || activeRole === "FINANCE_MANAGER";
+  const canCreateCampaigns =
+    isOwnerOrAdmin || activeRole === "CAMPAIGN_MANAGER";
+  const canReadImpactReports =
+    isOwnerOrAdmin ||
+    activeRole === "CAMPAIGN_MANAGER" ||
+    activeRole === "FINANCE_MANAGER";
+
   const [campaigns, setCampaigns] = useState<TenantCampaignDto[]>([]);
   const [campaignsTotal, setCampaignsTotal] = useState(0);
   const [donations, setDonations] = useState<TenantDonationDto[]>([]);
@@ -45,15 +64,24 @@ export function NgoDashboard() {
     setLoading(true);
     setError(null);
     try {
-      const [campsRes, donsRes, reqsRes, oppsRes, expRes] = await Promise.allSettled([
-        ngoApi.listCampaigns(activeNgoId, { page: 1, limit: 5 }),
-        ngoApi.listDonations(activeNgoId, { page: 1, limit: 5 }),
-        ngoApi.listRequirements(activeNgoId, { page: 1, limit: 1 }),
-        ngoApi.listOpportunities(activeNgoId, { page: 1, limit: 1 }),
-        ngoApi.listExpenses(activeNgoId, { page: 1, limit: 1 }),
-      ]);
+      const [campsRes, donsRes, reqsRes, oppsRes, expRes] =
+        await Promise.allSettled([
+          ngoApi.listCampaigns(activeNgoId, { page: 1, limit: 5 }),
+          canReadDonations
+            ? ngoApi.listDonations(activeNgoId, { page: 1, limit: 5 })
+            : Promise.resolve(null),
+          canManageRequirements
+            ? ngoApi.listRequirements(activeNgoId, { page: 1, limit: 1 })
+            : Promise.resolve(null),
+          canManageVolunteers
+            ? ngoApi.listOpportunities(activeNgoId, { page: 1, limit: 1 })
+            : Promise.resolve(null),
+          canManageExpenses
+            ? ngoApi.listExpenses(activeNgoId, { page: 1, limit: 1 })
+            : Promise.resolve(null),
+        ]);
 
-      if (campsRes.status === "rejected" && donsRes.status === "rejected") {
+      if (campsRes.status === "rejected") {
         setError(mapErrorToUserMessage(campsRes.reason));
         return;
       }
@@ -62,33 +90,58 @@ export function NgoDashboard() {
         setCampaigns(campsRes.value.data.items);
         setCampaignsTotal(campsRes.value.data.pagination.total);
       }
-      if (donsRes.status === "fulfilled" && donsRes.value.data) {
+      if (donsRes.status === "fulfilled" && donsRes.value?.data) {
         setDonations(donsRes.value.data.items);
+      } else {
+        setDonations([]);
       }
-      if (reqsRes.status === "fulfilled" && reqsRes.value.data) {
+      if (reqsRes.status === "fulfilled" && reqsRes.value?.data) {
         setRequirementsTotal(reqsRes.value.data.pagination.total);
+      } else {
+        setRequirementsTotal(0);
       }
-      if (oppsRes.status === "fulfilled" && oppsRes.value.data) {
+      if (oppsRes.status === "fulfilled" && oppsRes.value?.data) {
         setOpportunitiesTotal(oppsRes.value.data.pagination.total);
+      } else {
+        setOpportunitiesTotal(0);
       }
-      if (expRes.status === "fulfilled" && expRes.value.data) {
+      if (expRes.status === "fulfilled" && expRes.value?.data) {
         setExpensesTotal(expRes.value.data.pagination.total);
+      } else {
+        setExpensesTotal(0);
       }
     } catch (err) {
       setError(mapErrorToUserMessage(err));
     } finally {
       setLoading(false);
     }
-  }, [activeNgoId]);
+  }, [
+    activeNgoId,
+    canReadDonations,
+    canManageRequirements,
+    canManageVolunteers,
+    canManageExpenses,
+  ]);
 
   useEffect(() => {
     void loadDashboard();
   }, [loadDashboard]);
 
-  const totalRaisedMinor = campaigns.reduce(
-    (sum, c) => sum + (c.totalRaisedMinor ?? 0),
-    0
-  );
+  const raisedByCurrency = Array.from(
+    campaigns
+      .reduce((map, c) => {
+        const cur = (c.currency || "INR").toUpperCase();
+        map.set(cur, (map.get(cur) ?? 0) + (c.totalRaisedMinor ?? 0));
+        return map;
+      }, new Map<string, number>())
+      .entries()
+  ).sort(([a], [b]) => a.localeCompare(b));
+  const raisedSummary =
+    raisedByCurrency.length === 0
+      ? formatMinorCurrency(0, "INR")
+      : raisedByCurrency
+          .map(([cur, minor]) => formatMinorCurrency(minor, cur))
+          .join(" · ");
 
   const campaignColumns: DataTableColumn<TenantCampaignDto>[] = [
     {
@@ -132,7 +185,7 @@ export function NgoDashboard() {
       header: "Donor",
       render: (d) => (
         <span className="text-sm font-medium text-ink-900">
-          {d.isAnonymous ? "Anonymous Donor" : d.donorDisplayName ?? "Supporter"}
+          {d.isAnonymous ? "Anonymous Donor" : d.donorName ?? "Supporter"}
         </span>
       ),
     },
@@ -206,27 +259,33 @@ export function NgoDashboard() {
             </p>
           </div>
           <div className="flex flex-wrap gap-2.5">
-            <Link
-              href="/ngo/campaigns/new"
-              className="inline-flex items-center gap-2 rounded-xl bg-forest-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-forest-700"
-            >
-              <Plus className="h-4 w-4" aria-hidden="true" />
-              <span>New Campaign</span>
-            </Link>
-            <Link
-              href="/ngo/requirements/new"
-              className="inline-flex items-center gap-2 rounded-xl border border-surface-line bg-white px-4 py-2.5 text-sm font-semibold text-ink-900 hover:bg-surface-soft"
-            >
-              <ClipboardList className="h-4 w-4" aria-hidden="true" />
-              <span>Add Requirement</span>
-            </Link>
-            <Link
-              href="/ngo/impact-reports"
-              className="inline-flex items-center gap-2 rounded-xl border border-surface-line bg-white px-4 py-2.5 text-sm font-semibold text-ink-900 hover:bg-surface-soft"
-            >
-              <FileBarChart2 className="h-4 w-4" aria-hidden="true" />
-              <span>Impact Reports</span>
-            </Link>
+            {canCreateCampaigns && (
+              <Link
+                href="/ngo/campaigns/new"
+                className="inline-flex items-center gap-2 rounded-xl bg-forest-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-forest-700"
+              >
+                <Plus className="h-4 w-4" aria-hidden="true" />
+                <span>New Campaign</span>
+              </Link>
+            )}
+            {canManageRequirements && (
+              <Link
+                href="/ngo/requirements/new"
+                className="inline-flex items-center gap-2 rounded-xl border border-surface-line bg-white px-4 py-2.5 text-sm font-semibold text-ink-900 hover:bg-surface-soft"
+              >
+                <ClipboardList className="h-4 w-4" aria-hidden="true" />
+                <span>Add Requirement</span>
+              </Link>
+            )}
+            {canReadImpactReports && (
+              <Link
+                href="/ngo/impact-reports"
+                className="inline-flex items-center gap-2 rounded-xl border border-surface-line bg-white px-4 py-2.5 text-sm font-semibold text-ink-900 hover:bg-surface-soft"
+              >
+                <FileBarChart2 className="h-4 w-4" aria-hidden="true" />
+                <span>Impact Reports</span>
+              </Link>
+            )}
           </div>
         </div>
       </section>
@@ -252,21 +311,29 @@ export function NgoDashboard() {
             />
             <ImpactStatCard
               label="Raised (Page Total)"
-              value={loading ? "—" : formatMinorCurrency(totalRaisedMinor, "INR")}
+              value={loading ? "—" : raisedSummary}
               hint="Excludes failed payments"
               icon={<HandCoins className="h-5 w-5" aria-hidden="true" />}
               tone="teal"
             />
             <ImpactStatCard
               label="Volunteer Roles"
-              value={loading ? "—" : String(opportunitiesTotal)}
-              hint="Published & draft opportunities"
+              value={loading || !canManageVolunteers ? "—" : String(opportunitiesTotal)}
+              hint={
+                canManageVolunteers
+                  ? "Published & draft opportunities"
+                  : "Requires Coordinator/Admin access"
+              }
               icon={<Users className="h-5 w-5" aria-hidden="true" />}
               tone="forest"
             />
             <ImpactStatCard
               label="Requirements / Expenses"
-              value={loading ? "—" : `${requirementsTotal} / ${expensesTotal}`}
+              value={
+                loading
+                  ? "—"
+                  : `${canManageRequirements ? requirementsTotal : "—"} / ${canManageExpenses ? expensesTotal : "—"}`
+              }
               hint="Tracked supplies & ledger items"
               icon={<Receipt className="h-5 w-5" aria-hidden="true" />}
               tone="coral"
@@ -322,30 +389,32 @@ export function NgoDashboard() {
             />
           </section>
 
-          <section className="space-y-4">
-            <SectionHeading
-              eyebrow="Ledger"
-              title="Recent Donations"
-              action={
-                <Link
-                  href="/ngo/donations"
-                  className="inline-flex items-center gap-1 text-sm font-semibold text-forest-700 hover:underline"
-                >
-                  <span>View donation ledger</span>
-                  <ArrowRight className="h-4 w-4" aria-hidden="true" />
-                </Link>
-              }
-            />
-            <DataTable
-              caption="Recent sandbox donations"
-              columns={donationColumns}
-              data={donations}
-              keyExtractor={(d, idx) => d.id ?? d._id ?? String(idx)}
-              loading={loading}
-              emptyTitle="No donations recorded yet"
-              emptyDescription="Incoming sandbox contributions will appear here with donor anonymity automatically respected."
-            />
-          </section>
+          {canReadDonations && (
+            <section className="space-y-4">
+              <SectionHeading
+                eyebrow="Ledger"
+                title="Recent Donations"
+                action={
+                  <Link
+                    href="/ngo/donations"
+                    className="inline-flex items-center gap-1 text-sm font-semibold text-forest-700 hover:underline"
+                  >
+                    <span>View donation ledger</span>
+                    <ArrowRight className="h-4 w-4" aria-hidden="true" />
+                  </Link>
+                }
+              />
+              <DataTable
+                caption="Recent sandbox donations"
+                columns={donationColumns}
+                data={donations}
+                keyExtractor={(d, idx) => d.id ?? d._id ?? String(idx)}
+                loading={loading}
+                emptyTitle="No donations recorded yet"
+                emptyDescription="Incoming sandbox contributions will appear here with donor anonymity automatically respected."
+              />
+            </section>
+          )}
         </>
       )}
     </div>

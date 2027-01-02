@@ -12,6 +12,7 @@ import { Contribution, type IContribution } from "../models/Contribution";
 import { Donation, type IDonation } from "../models/Donation";
 import { NGOProfile } from "../models/NGOProfile";
 import { NGORequirement } from "../models/NGORequirement";
+import { RequirementFulfillment } from "../models/RequirementFulfillment";
 import { User } from "../models/User";
 import type { AuthenticatedUser } from "../types/auth.types";
 import type { AuthorizationContext, TenantScope } from "../types/authz.types";
@@ -37,6 +38,7 @@ import type {
   CreateContributionDto,
   CreateSandboxDonationDto,
   ReverseDonationDto,
+  UpdateContributionStatusDto,
 } from "../validators/donation.validators";
 
 export interface SafeDonationDto {
@@ -62,9 +64,19 @@ export interface SafeDonationDto {
   reversedAt?: Date;
 }
 
+export interface LinkedDonationSummaryDto {
+  id: string;
+  amountMinor: number;
+  currency: string;
+  status: DonationStatus;
+  sandboxTransactionRef: string;
+  isSandbox: true;
+}
+
 export interface SafeContributionDto {
   id: string;
   requirementId: string;
+  requirementName?: string;
   ngoProfileId: string;
   contributorUserId?: string;
   contributorName?: string;
@@ -72,12 +84,23 @@ export interface SafeContributionDto {
   quantity: number;
   unit: string;
   donationId?: string;
+  donation?: LinkedDonationSummaryDto;
   contributionDate: Date;
   status: ContributionStatus;
   isAnonymous: boolean;
   isIdentityMasked: boolean;
   notes?: string;
 }
+
+const ALLOWED_CONTRIBUTION_TRANSITIONS: Readonly<
+  Record<ContributionStatus, readonly ("IN_TRANSIT" | "DELIVERED" | "CANCELLED")[]>
+> = {
+  PLEDGED: ["IN_TRANSIT", "CANCELLED"],
+  IN_TRANSIT: ["DELIVERED", "CANCELLED"],
+  DELIVERED: ["CANCELLED"],
+  VERIFIED: [],
+  CANCELLED: [],
+};
 
 function toSafeDonationDto(
   doc: IDonation & { _id: { toString(): string } },
@@ -232,22 +255,37 @@ export function createDonationService(deps: DonationServiceDeps = {}) {
 
       const viewerContext: AuthorizationContext = { actor: input.actor };
 
-      // Fast-path replay check before opening a transaction.
-      const existingReplay = await Donation.findOne({
-        donorUserId: donorObjId,
-        idempotencyKey,
-      }).lean();
-      if (existingReplay) {
+      const assertReplayMatches = (existing: IDonation) => {
+        const originalOutcome =
+          existing.status === "FAILED" ? "FAILED" : "SUCCEEDED";
+        const existingReqId = existing.requirementId?.toString() ?? "";
+        const requestedReqId = input.dto.requirementId ?? "";
+        const existingMsg = existing.donorMessage ?? "";
+        const requestedMsg = input.dto.donorMessage ?? "";
         if (
-          existingReplay.campaignId.toString() !== campaignObjId.toHexString() ||
-          existingReplay.amountMinor !== input.dto.amountMinor ||
-          existingReplay.currency !== input.dto.currency
+          existing.campaignId.toString() !== campaignObjId.toHexString() ||
+          existing.amountMinor !== input.dto.amountMinor ||
+          existing.currency !== input.dto.currency ||
+          existing.donationType !== input.dto.donationType ||
+          existing.isAnonymous !== input.dto.isAnonymous ||
+          existingReqId !== requestedReqId ||
+          existingMsg !== requestedMsg ||
+          originalOutcome !== input.dto.simulateOutcome
         ) {
           throw ApiError.conflict(
             "Idempotency-Key was already used with different donation parameters",
             ERROR_CODES.CONFLICT
           );
         }
+      };
+
+      // Fast-path replay check before opening a transaction.
+      const existingReplay = await Donation.findOne({
+        donorUserId: donorObjId,
+        idempotencyKey,
+      }).lean();
+      if (existingReplay) {
+        assertReplayMatches(existingReplay as unknown as IDonation);
         return {
           donation: toSafeDonationDto(
             existingReplay as unknown as IDonation & { _id: Types.ObjectId },
@@ -302,11 +340,29 @@ export function createDonationService(deps: DonationServiceDeps = {}) {
               _id: reqObjId,
               ngoProfileId: campaign.ngoProfileId,
             })
-              .select("_id")
+              .select("_id status campaignId")
               .session(session)
               .lean();
             if (!reqDoc) {
               throw ApiError.notFound("Requirement not found for this NGO");
+            }
+            if (
+              reqDoc.status !== "OPEN" &&
+              reqDoc.status !== "PARTIALLY_FULFILLED"
+            ) {
+              throw ApiError.conflict(
+                "Sandbox donations can only target OPEN or PARTIALLY_FULFILLED requirements",
+                ERROR_CODES.CONFLICT
+              );
+            }
+            if (
+              reqDoc.campaignId &&
+              reqDoc.campaignId.toString() !== campaignObjId.toHexString()
+            ) {
+              throw ApiError.badRequest(
+                "Requirement belongs to a different campaign",
+                ERROR_CODES.VALIDATION_ERROR
+              );
             }
           }
 
@@ -419,16 +475,7 @@ export function createDonationService(deps: DonationServiceDeps = {}) {
             idempotencyKey,
           }).lean();
           if (replay) {
-            if (
-              replay.campaignId.toString() !== campaignObjId.toHexString() ||
-              replay.amountMinor !== input.dto.amountMinor ||
-              replay.currency !== input.dto.currency
-            ) {
-              throw ApiError.conflict(
-                "Idempotency-Key was already used with different donation parameters",
-                ERROR_CODES.CONFLICT
-              );
-            }
+            assertReplayMatches(replay as unknown as IDonation);
             return {
               donation: toSafeDonationDto(
                 replay as unknown as IDonation & { _id: Types.ObjectId },
@@ -684,7 +731,9 @@ export function createDonationService(deps: DonationServiceDeps = {}) {
       pagination: ParsedPagination,
       filters: { status?: DonationStatus; campaignId?: string } = {},
       tenantContext?: AuthorizationContext["tenantContext"]
-    ): Promise<PaginatedResult<SafeDonationDto>> {
+    ): Promise<
+      PaginatedResult<SafeDonationDto & { campaign?: { id: string; title: string } }>
+    > {
       const filter: Record<string, unknown> = {};
       if (filters.status) filter.status = filters.status;
       if (filters.campaignId && isValidObjectIdString(filters.campaignId)) {
@@ -703,13 +752,58 @@ export function createDonationService(deps: DonationServiceDeps = {}) {
         Donation.countDocuments(scoped),
       ]);
 
+      const campIds = Array.from(new Set(rows.map((r) => r.campaignId.toString())));
+      // Only fetch User display names for non-anonymous donations (zero unnecessary PII lookup).
+      const nonAnonDonorIds = Array.from(
+        new Set(
+          rows
+            .filter((r) => !r.isAnonymous)
+            .map((r) => r.donorUserId.toString())
+        )
+      );
+
+      const [campaigns, donors] = await Promise.all([
+        campIds.length > 0
+          ? Campaign.find(
+              withTenantFilter(scope, { _id: { $in: campIds }, isDeleted: false })
+            )
+              .select("title")
+              .lean()
+          : [],
+        nonAnonDonorIds.length > 0
+          ? User.find({ _id: { $in: nonAnonDonorIds }, isDeleted: false })
+              .select("fullName")
+              .lean()
+          : [],
+      ]);
+
+      const campMap = new Map(campaigns.map((c) => [c._id.toString(), c]));
+      const donorNameMap = new Map(
+        donors.map((d) => [d._id.toString(), d.fullName])
+      );
+
       return buildPaginatedResult(
-        rows.map((r) =>
-          toSafeDonationDto(
-            r as unknown as IDonation & { _id: Types.ObjectId },
-            viewerContext
-          )
-        ),
+        rows.map((r) => {
+          const camp = campMap.get(r.campaignId.toString());
+          const donorName = r.isAnonymous
+            ? undefined
+            : donorNameMap.get(r.donorUserId.toString());
+          return {
+            ...toSafeDonationDto(
+              r as unknown as IDonation & { _id: Types.ObjectId },
+              viewerContext,
+              donorName
+            ),
+            ...(camp
+              ? {
+                  campaign: {
+                    id: camp._id.toString(),
+                    title: camp.title,
+                  },
+                }
+              : {}),
+          };
+        }),
         total,
         pagination.page,
         pagination.limit
@@ -996,17 +1090,279 @@ export function createDonationService(deps: DonationServiceDeps = {}) {
         Contribution.countDocuments(scoped),
       ]);
 
+      // Batched enrichment: requirement names, non-anonymous contributor names, linked donation summaries.
+      const reqIds = Array.from(
+        new Set(rows.map((r) => r.requirementId.toString()))
+      );
+      const nonAnonContributorIds = Array.from(
+        new Set(
+          rows
+            .filter((r) => !r.isAnonymous)
+            .map((r) => r.contributorUserId.toString())
+        )
+      );
+      const donationIds = Array.from(
+        new Set(
+          rows
+            .map((r) => r.donationId?.toString())
+            .filter((v): v is string => Boolean(v))
+        )
+      );
+
+      const [requirements, contributors, donations] = await Promise.all([
+        reqIds.length > 0
+          ? NGORequirement.find(
+              withTenantFilter(scope, { _id: { $in: reqIds } })
+            )
+              .select("resourceName")
+              .lean()
+          : [],
+        nonAnonContributorIds.length > 0
+          ? User.find({ _id: { $in: nonAnonContributorIds }, isDeleted: false })
+              .select("fullName")
+              .lean()
+          : [],
+        donationIds.length > 0
+          ? Donation.find(
+              withTenantFilter(scope, { _id: { $in: donationIds } })
+            )
+              .select("amountMinor currency status sandboxTransactionRef isSandbox")
+              .lean()
+          : [],
+      ]);
+
+      const reqMap = new Map(
+        requirements.map((r) => [r._id.toString(), r.resourceName])
+      );
+      const contributorMap = new Map(
+        contributors.map((u) => [u._id.toString(), u.fullName])
+      );
+      const donationMap = new Map<string, LinkedDonationSummaryDto>(
+        donations.map((d) => [
+          d._id.toString(),
+          {
+            id: d._id.toString(),
+            amountMinor: d.amountMinor,
+            currency: d.currency,
+            status: d.status,
+            sandboxTransactionRef: d.sandboxTransactionRef,
+            isSandbox: true,
+          },
+        ])
+      );
+
       return buildPaginatedResult(
-        rows.map((r) =>
-          toSafeContributionDto(
+        rows.map((r) => {
+          const base = toSafeContributionDto(
             r as unknown as IContribution & { _id: Types.ObjectId },
-            viewerContext
-          )
-        ),
+            viewerContext,
+            r.isAnonymous
+              ? undefined
+              : contributorMap.get(r.contributorUserId.toString())
+          );
+          const requirementName = reqMap.get(r.requirementId.toString());
+          const donation = r.donationId
+            ? donationMap.get(r.donationId.toString())
+            : undefined;
+          return {
+            ...base,
+            ...(requirementName ? { requirementName } : {}),
+            ...(donation ? { donation } : {}),
+          };
+        }),
         total,
         pagination.page,
         pagination.limit
       );
+    },
+
+    /**
+     * Tenant-scoped, transaction-safe contribution status transition.
+     * Enforces:
+     * - PLEDGED -> IN_TRANSIT | CANCELLED
+     * - IN_TRANSIT -> DELIVERED | CANCELLED
+     * - DELIVERED -> CANCELLED (IN_KIND only, and ONLY if no PENDING/VERIFIED fulfillment links to it)
+     * - VERIFIED / CANCELLED are terminal
+     * - VERIFIED cannot be set here (reserved for independent Stage 4 moderation verification)
+     */
+    async updateContributionStatus(input: {
+      actor: AuthenticatedUser;
+      scope: TenantScope;
+      contributionId: string;
+      dto: UpdateContributionStatusDto;
+      requestId?: string;
+      ipAddress?: string;
+    }): Promise<SafeContributionDto> {
+      const contribObjId = parseId(input.contributionId, "contributionId");
+
+      const tx = await runInTransaction(startSession, async (session) => {
+        const current = await Contribution.findOne(
+          withTenantFilter(input.scope, { _id: contribObjId })
+        )
+          .session(session)
+          .lean();
+
+        if (!current) {
+          throw ApiError.notFound("Contribution not found");
+        }
+
+        const allowedTargets = ALLOWED_CONTRIBUTION_TRANSITIONS[current.status];
+        if (!allowedTargets.includes(input.dto.status)) {
+          throw ApiError.conflict(
+            `Invalid contribution transition: ${current.status} -> ${input.dto.status}`,
+            ERROR_CODES.CONFLICT
+          );
+        }
+
+        if (current.status === "DELIVERED" && input.dto.status === "CANCELLED") {
+          if (current.contributionType === "MONETARY_SANDBOX") {
+            throw ApiError.conflict(
+              "MONETARY_SANDBOX contributions cannot be cancelled directly; use moderation donation reversal instead",
+              ERROR_CODES.CONFLICT
+            );
+          }
+          const linkedActiveFulfillment = await RequirementFulfillment.exists(
+            withTenantFilter(input.scope, {
+              contributionId: contribObjId,
+              verificationStatus: { $in: ["PENDING", "VERIFIED", "DISPUTED"] },
+            })
+          ).session(session);
+          if (linkedActiveFulfillment) {
+            throw ApiError.conflict(
+              "Cannot cancel a contribution that has a PENDING, VERIFIED, or DISPUTED fulfillment",
+              ERROR_CODES.CONFLICT
+            );
+          }
+        }
+
+        const updated = await Contribution.findOneAndUpdate(
+          withTenantFilter(input.scope, {
+            _id: contribObjId,
+            status: current.status,
+          }),
+          {
+            $set: {
+              status: input.dto.status,
+              ...(input.dto.reason ? { notes: input.dto.reason } : {}),
+            },
+          },
+          { returnDocument: "after", session, runValidators: true }
+        ).lean();
+
+        if (!updated) {
+          throw ApiError.conflict(
+            "Contribution status changed concurrently; please reload and retry",
+            ERROR_CODES.CONFLICT
+          );
+        }
+
+        await recordAuditLog({
+          actor: input.actor,
+          ngoProfileId: input.scope.ngoProfileId,
+          action: "CONTRIBUTION_STATUS_UPDATED",
+          entityType: "Contribution",
+          entityId: contribObjId,
+          metadata: {
+            fromStatus: current.status,
+            toStatus: input.dto.status,
+            contributionType: current.contributionType,
+            ...(input.dto.reason ? { reason: input.dto.reason } : {}),
+          },
+          requestId: input.requestId,
+          ipAddress: input.ipAddress,
+          session,
+        });
+
+        return updated as unknown as IContribution & { _id: Types.ObjectId };
+      });
+
+      const [reqDoc, contributorDoc, donationDoc] = await Promise.all([
+        NGORequirement.findOne(
+          withTenantFilter(input.scope, { _id: tx.value.requirementId })
+        )
+          .select("resourceName")
+          .lean(),
+        !tx.value.isAnonymous
+          ? User.findOne({ _id: tx.value.contributorUserId, isDeleted: false })
+              .select("fullName")
+              .lean()
+          : null,
+        tx.value.donationId
+          ? Donation.findOne(
+              withTenantFilter(input.scope, { _id: tx.value.donationId })
+            )
+              .select("amountMinor currency status sandboxTransactionRef isSandbox")
+              .lean()
+          : null,
+      ]);
+
+      return {
+        ...toSafeContributionDto(
+          tx.value,
+          { actor: input.actor },
+          contributorDoc?.fullName
+        ),
+        ...(reqDoc ? { requirementName: reqDoc.resourceName } : {}),
+        ...(donationDoc
+          ? {
+              donation: {
+                id: donationDoc._id.toString(),
+                amountMinor: donationDoc.amountMinor,
+                currency: donationDoc.currency,
+                status: donationDoc.status,
+                sandboxTransactionRef: donationDoc.sandboxTransactionRef,
+                isSandbox: true,
+              },
+            }
+          : {}),
+      };
+    },
+
+    /**
+     * Minimal non-PII eligible sandbox donation options for contribution linking.
+     * Guarded by FULFILLMENT_MANAGE_TENANT so COORDINATOR can link donations
+     * without receiving broader DONATION_READ_TENANT access.
+     */
+    async listEligibleDonationOptions(scope: TenantScope) {
+      const linkedRows = await Contribution.find(
+        withTenantFilter(scope, { donationId: { $type: "objectId" } })
+      )
+        .select("donationId")
+        .lean();
+      const linkedIds = linkedRows
+        .map((r) => r.donationId)
+        .filter((v): v is Types.ObjectId => Boolean(v));
+
+      const query: Record<string, unknown> = withTenantFilter(scope, {
+        status: "SUCCEEDED",
+        ...(linkedIds.length > 0 ? { _id: { $nin: linkedIds } } : {}),
+      });
+
+      const donations = await Donation.find(query)
+        .select("_id campaignId sandboxTransactionRef amountMinor currency donationDate")
+        .sort({ donationDate: -1 })
+        .limit(100)
+        .lean();
+
+      const campIds = Array.from(
+        new Set(donations.map((d) => d.campaignId.toString()))
+      );
+      const campaigns =
+        campIds.length > 0
+          ? await Campaign.find({ _id: { $in: campIds } })
+              .select("title")
+              .lean()
+          : [];
+      const campMap = new Map(campaigns.map((c) => [c._id.toString(), c.title]));
+
+      return donations.map((d) => ({
+        id: d._id.toString(),
+        sandboxTransactionRef: d.sandboxTransactionRef,
+        amountMinor: d.amountMinor,
+        currency: d.currency,
+        donationDate: d.donationDate,
+        campaignTitle: campMap.get(d.campaignId.toString()) ?? "Campaign",
+      }));
     },
   };
 }

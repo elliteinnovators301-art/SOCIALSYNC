@@ -252,6 +252,10 @@ export function createCampaignController(campaignService: CampaignService) {
             typeof req.query.status === "string"
               ? (req.query.status as CampaignStatus)
               : undefined,
+          category:
+            typeof req.query.category === "string"
+              ? (req.query.category as CampaignCategory)
+              : undefined,
         });
         res.status(HTTP_STATUS.OK).json({
           success: true,

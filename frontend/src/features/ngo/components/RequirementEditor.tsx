@@ -4,11 +4,14 @@ import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { AlertCircle, ArrowLeft, Loader2 } from "lucide-react";
+import { ConfirmDecisionModal } from "@/components/common/ConfirmDecisionModal";
+import { StatusBadge } from "@/components/common/StatusBadge";
 import { mapErrorToUserMessage } from "@/lib/api/api-client";
 import { humanizeLabel } from "@/lib/format";
 import { useNgoWorkspace } from "../context/NgoWorkspaceContext";
 import { ngoApi } from "../services/ngo.api";
 import type {
+  RequirementStatus,
   ResourceCategory,
   TenantCampaignDto,
   UrgencyLevel,
@@ -48,6 +51,14 @@ export function RequirementEditor({ requirementId }: { requirementId?: string })
   const [country, setCountry] = useState("India");
   const [requiredByDate, setRequiredByDate] = useState("");
 
+  const [currentStatus, setCurrentStatus] = useState<RequirementStatus | null>(
+    null
+  );
+  const [statusTarget, setStatusTarget] = useState<
+    "CANCELLED" | "EXPIRED" | null
+  >(null);
+  const [updatingStatus, setUpdatingStatus] = useState(false);
+
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -75,6 +86,7 @@ export function RequirementEditor({ requirementId }: { requirementId?: string })
           setStateName(match.location.state);
           setCountry(match.location.country);
           setRequiredByDate(match.requiredByDate.slice(0, 10));
+          setCurrentStatus(match.status);
         })
         .catch(() => {});
     }
@@ -131,15 +143,40 @@ export function RequirementEditor({ requirementId }: { requirementId?: string })
     }
   }
 
+  async function handleConfirmStatusChange() {
+    if (!activeNgoId || !requirementId || !statusTarget || updatingStatus) return;
+    setUpdatingStatus(true);
+    setError(null);
+    try {
+      await ngoApi.updateRequirement(activeNgoId, requirementId, {
+        status: statusTarget,
+      });
+      setStatusTarget(null);
+      router.push("/ngo/requirements");
+    } catch (err) {
+      setError(mapErrorToUserMessage(err));
+      setStatusTarget(null);
+    } finally {
+      setUpdatingStatus(false);
+    }
+  }
+
+  const canTransitionStatus =
+    isEdit &&
+    (currentStatus === "OPEN" || currentStatus === "PARTIALLY_FULFILLED");
+
   return (
     <div className="space-y-5">
-      <Link
-        href="/ngo/requirements"
-        className="inline-flex items-center gap-1.5 text-sm font-semibold text-forest-700 hover:underline"
-      >
-        <ArrowLeft className="h-4 w-4" />
-        <span>Back to Requirements</span>
-      </Link>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <Link
+          href="/ngo/requirements"
+          className="inline-flex items-center gap-1.5 text-sm font-semibold text-forest-700 hover:underline"
+        >
+          <ArrowLeft className="h-4 w-4" />
+          <span>Back to Requirements</span>
+        </Link>
+        {isEdit && currentStatus && <StatusBadge status={currentStatus} />}
+      </div>
 
       <form
         onSubmit={(e) => void handleSubmit(e)}
@@ -327,23 +364,71 @@ export function RequirementEditor({ requirementId }: { requirementId?: string })
           />
         </div>
 
-        <div className="flex justify-end gap-2.5">
-          <Link
-            href="/ngo/requirements"
-            className="rounded-xl border border-surface-line bg-white px-5 py-2.5 text-sm font-semibold text-ink-900"
-          >
-            Cancel
-          </Link>
-          <button
-            type="submit"
-            disabled={saving}
-            className="inline-flex items-center gap-2 rounded-xl bg-forest-600 px-6 py-2.5 text-sm font-semibold text-white hover:bg-forest-700 disabled:opacity-60"
-          >
-            {saving && <Loader2 className="h-4 w-4 animate-spin" />}
-            <span>{isEdit ? "Update Requirement" : "Create Requirement"}</span>
-          </button>
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
+          {canTransitionStatus ? (
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setStatusTarget("CANCELLED")}
+                className="rounded-xl border border-red-200 bg-red-50 px-4 py-2 text-xs font-semibold text-red-700 hover:bg-red-100"
+              >
+                Cancel Requirement
+              </button>
+              <button
+                type="button"
+                onClick={() => setStatusTarget("EXPIRED")}
+                className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-2 text-xs font-semibold text-amber-800 hover:bg-amber-100"
+              >
+                Mark Expired
+              </button>
+            </div>
+          ) : (
+            <div />
+          )}
+          <div className="flex items-center gap-2.5">
+            <Link
+              href="/ngo/requirements"
+              className="rounded-xl border border-surface-line bg-white px-5 py-2.5 text-sm font-semibold text-ink-900"
+            >
+              Cancel
+            </Link>
+            <button
+              type="submit"
+              disabled={saving}
+              className="inline-flex items-center gap-2 rounded-xl bg-forest-600 px-6 py-2.5 text-sm font-semibold text-white hover:bg-forest-700 disabled:opacity-60"
+            >
+              {saving && <Loader2 className="h-4 w-4 animate-spin" />}
+              <span>{isEdit ? "Update Requirement" : "Create Requirement"}</span>
+            </button>
+          </div>
         </div>
       </form>
+
+      {statusTarget && (
+        <ConfirmDecisionModal
+          open={true}
+          title={
+            statusTarget === "CANCELLED"
+              ? "Cancel Requirement"
+              : "Mark Requirement Expired"
+          }
+          description={
+            statusTarget === "CANCELLED"
+              ? `Cancel "${resourceName}"? Existing fulfillment records and audit history will be preserved, and new fulfillments will be blocked.`
+              : `Mark "${resourceName}" as EXPIRED? Existing fulfillment records and audit history will be preserved, and new fulfillments will be blocked.`
+          }
+          actionLabel={
+            statusTarget === "CANCELLED"
+              ? "Cancel Requirement"
+              : "Mark Expired"
+          }
+          tone={statusTarget === "CANCELLED" ? "danger" : "warning"}
+          showNotes={false}
+          isSubmitting={updatingStatus}
+          onConfirm={() => void handleConfirmStatusChange()}
+          onClose={() => !updatingStatus && setStatusTarget(null)}
+        />
+      )}
     </div>
   );
 }

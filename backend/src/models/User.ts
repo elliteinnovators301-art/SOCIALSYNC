@@ -187,6 +187,10 @@ userSchema.index(
   { role: 1, accountStatus: 1 },
   { name: "idx_users_role_status" }
 );
+userSchema.index(
+  { isDeleted: 1, createdAt: -1 },
+  { name: "idx_users_deleted_created" }
+);
 
 export const User: Model<IUser> =
   (mongoose.models.User as Model<IUser> | undefined) ??

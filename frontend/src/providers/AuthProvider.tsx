@@ -10,12 +10,14 @@ import React, {
 } from "react";
 import type {
   AuthContextValue,
+  ChangePasswordPayload,
   LoginPayload,
   LogoutResult,
   RegisterPayload,
   RegisterResponseData,
   ResetPasswordPayload,
   SafeUserDto,
+  UpdateProfilePayload,
 } from "@/features/auth/types/auth.types";
 import {
   configureApiClientAuth,
@@ -23,6 +25,7 @@ import {
   runSingleFlightRefresh,
 } from "@/lib/api/api-client";
 import { authApi } from "@/lib/api/auth.api";
+import { clearPendingInvitationToken } from "@/features/ngo/services/invitation-continuation";
 import {
   clearAuthTokens,
   readCsrfCookie,
@@ -169,6 +172,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
 
   const logout = useCallback(async (): Promise<LogoutResult> => {
     setIsLoading(true);
+    clearPendingInvitationToken();
     let serverRevoked = false;
     let errorMessage: string | undefined;
 
@@ -195,6 +199,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
 
   const logoutAll = useCallback(async (): Promise<LogoutResult> => {
     setIsLoading(true);
+    clearPendingInvitationToken();
     let serverRevoked = false;
     let errorMessage: string | undefined;
 
@@ -248,6 +253,38 @@ export function AuthProvider({ children }: AuthProviderProps) {
     setSessionNotice(null);
   }, []);
 
+  const updateProfile = useCallback(
+    async (payload: UpdateProfilePayload): Promise<SafeUserDto> => {
+      const res = await authApi.updateMe(payload);
+      if (!res.data?.user) {
+        throw new Error("Invalid profile update response from server");
+      }
+      if (mountedRef.current) {
+        setUser(res.data.user);
+      }
+      return res.data.user;
+    },
+    []
+  );
+
+  const changePassword = useCallback(
+    async (payload: ChangePasswordPayload): Promise<string> => {
+      const res = await authApi.changePassword(payload);
+      clearLocalSession();
+      if (mountedRef.current) {
+        setSessionNotice(
+          res.message ||
+            "Password changed successfully. Please sign in with your new password."
+        );
+      }
+      return (
+        res.message ||
+        "Password changed successfully. Please sign in again."
+      );
+    },
+    [clearLocalSession]
+  );
+
   const value = useMemo<AuthContextValue>(
     () => ({
       user,
@@ -265,6 +302,8 @@ export function AuthProvider({ children }: AuthProviderProps) {
       resetPassword,
       verifyEmail,
       resendVerification,
+      updateProfile,
+      changePassword,
     }),
     [
       user,
@@ -281,6 +320,8 @@ export function AuthProvider({ children }: AuthProviderProps) {
       resetPassword,
       verifyEmail,
       resendVerification,
+      updateProfile,
+      changePassword,
     ]
   );
 

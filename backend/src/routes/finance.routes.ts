@@ -19,8 +19,10 @@ import {
   createConsentSchema,
   createExpenseSchema,
   createImpactReportSchema,
+  emptyNotificationActionBodySchema,
   expenseIdParamSchema,
   impactReportIdParamSchema,
+  listCampaignConsentsQuerySchema,
   listExpensesQuerySchema,
   listImpactReportsQuerySchema,
   listModerationExpensesQuerySchema,
@@ -209,13 +211,17 @@ export function createFinanceRouter(
     "/notifications/:notificationId/read",
     options.authenticate,
     requirePermission(PERMISSIONS.NOTIFICATION_MANAGE_SELF, "SELF"),
-    validateRequest({ params: notificationIdParamSchema }),
+    validateRequest({
+      params: notificationIdParamSchema,
+      body: emptyNotificationActionBodySchema,
+    }),
     controller.markNotificationRead
   );
   router.post(
     "/notifications/read-all",
     options.authenticate,
     requirePermission(PERMISSIONS.NOTIFICATION_MANAGE_SELF, "SELF"),
+    validateRequest({ body: emptyNotificationActionBodySchema }),
     controller.markAllRead
   );
 
@@ -233,6 +239,15 @@ export function createFinanceRouter(
     requirePermission(PERMISSIONS.CONSENT_MANAGE_SELF, "SELF"),
     validateRequest({ query: paginationQuerySchema }),
     controller.listMyConsents
+  );
+  router.get(
+    "/consents/campaign/:campaignId",
+    options.authenticate,
+    validateRequest({
+      params: campaignIdParamSchema,
+      query: listCampaignConsentsQuerySchema,
+    }),
+    controller.listCampaignConsents
   );
   router.post(
     "/ngos/:ngoId/consents/beneficiary",

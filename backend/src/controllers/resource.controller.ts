@@ -111,6 +111,21 @@ export function createResourceController(resourceService: ResourceService) {
       }
     },
 
+    async listEligibleRequirementOptions(req: Request, res: Response, next: NextFunction): Promise<void> {
+      try {
+        const scope = toTenantScope(req.tenantContext);
+        const items = await resourceService.listEligibleRequirementOptions(scope);
+        res.status(HTTP_STATUS.OK).json({
+          success: true,
+          message: "Eligible NGO requirement options retrieved",
+          requestId: req.requestId,
+          data: { items },
+        });
+      } catch (err) {
+        next(err);
+      }
+    },
+
     async updateRequirement(req: Request, res: Response, next: NextFunction): Promise<void> {
       try {
         const scope = toTenantScope(req.tenantContext);
@@ -420,6 +435,40 @@ export function createResourceController(resourceService: ResourceService) {
           message: "Fulfillment record submitted for verification",
           requestId: req.requestId,
           data: { fulfillment },
+        });
+      } catch (err) {
+        next(err);
+      }
+    },
+
+    async listTenantFulfillments(req: Request, res: Response, next: NextFunction): Promise<void> {
+      try {
+        const scope = toTenantScope(req.tenantContext);
+        const pagination = parsePagination(
+          req.query as Record<string, unknown>,
+          ["fulfillmentDate", "createdAt", "verificationStatus"],
+          "createdAt",
+          "desc"
+        );
+        const result = await resourceService.listTenantFulfillments(
+          scope,
+          pagination,
+          {
+            verificationStatus:
+              typeof req.query.verificationStatus === "string"
+                ? (req.query.verificationStatus as FulfillmentVerificationStatus)
+                : undefined,
+            requirementId:
+              typeof req.query.requirementId === "string"
+                ? req.query.requirementId
+                : undefined,
+          }
+        );
+        res.status(HTTP_STATUS.OK).json({
+          success: true,
+          message: "NGO fulfillments retrieved",
+          requestId: req.requestId,
+          data: result,
         });
       } catch (err) {
         next(err);

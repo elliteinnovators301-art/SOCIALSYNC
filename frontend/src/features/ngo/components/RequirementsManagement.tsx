@@ -142,12 +142,23 @@ export function RequirementsManagement() {
         emptyTitle="No requirements tracked yet"
         emptyDescription="Create a requirement so donors and partner NGOs can help close critical supply shortages."
         renderActions={(r) => (
-          <Link
-            href={`/ngo/requirements/${r._id}/edit`}
-            className="rounded-lg border border-surface-line bg-white px-2.5 py-1 text-xs font-semibold text-forest-700 hover:border-forest-600"
-          >
-            Edit
-          </Link>
+          <div className="inline-flex items-center gap-1.5">
+            {(r.status === "OPEN" || r.status === "PARTIALLY_FULFILLED") &&
+              r.shortageQuantity > 0 && (
+                <Link
+                  href={`/ngo/fulfillments?requirementId=${encodeURIComponent(r._id)}`}
+                  className="rounded-lg border border-tealbrand-100 bg-tealbrand-50 px-2.5 py-1 text-xs font-semibold text-tealbrand-700 hover:bg-tealbrand-100"
+                >
+                  Fulfill
+                </Link>
+              )}
+            <Link
+              href={`/ngo/requirements/${r._id}/edit`}
+              className="rounded-lg border border-surface-line bg-white px-2.5 py-1 text-xs font-semibold text-forest-700 hover:border-forest-600"
+            >
+              Edit
+            </Link>
+          </div>
         )}
       />
 

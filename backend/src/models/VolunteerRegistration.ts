@@ -52,7 +52,7 @@ const volunteerRegistrationSchema = new Schema<IVolunteerRegistration>(
       type: String,
       required: true,
       enum: REGISTRATION_STATUSES,
-      default: "APPROVED",
+      default: "PENDING",
     },
     approvedBy: {
       type: Schema.Types.ObjectId,

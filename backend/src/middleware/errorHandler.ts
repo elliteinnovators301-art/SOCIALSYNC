@@ -2,7 +2,7 @@ import type { NextFunction, Request, Response } from "express";
 import mongoose from "mongoose";
 import { ZodError } from "zod";
 import { ERROR_CODES, HTTP_STATUS } from "../constants/httpStatus";
-import { logger } from "../lib/logger";
+import { logger, sanitizeLogUrl } from "../lib/logger";
 import { ApiError, type ErrorDetailItem } from "../utils/ApiError";
 
 interface ErrorResponseBody {
@@ -121,7 +121,7 @@ export function errorHandler(
       {
         requestId,
         method: req.method,
-        path: req.originalUrl,
+        path: sanitizeLogUrl(req.originalUrl),
         statusCode,
         code,
         errName: err instanceof Error ? err.name : "UnknownError",

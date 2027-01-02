@@ -1,8 +1,13 @@
+import type { Metadata } from "next";
 import { Suspense } from "react";
 import { AuthSplitFrame } from "@/components/public/AuthAndGallery";
 import { AuthLoadingState } from "@/features/auth/components/AuthLoadingState";
 import { ForgotPasswordForm } from "@/features/auth/components/ForgotPasswordForm";
 import { GuestOnlyGuard } from "@/features/auth/components/GuestOnlyGuard";
+
+export const metadata: Metadata = {
+  title: "Forgot Password",
+};
 
 export default function ForgotPasswordPage() {
   return (

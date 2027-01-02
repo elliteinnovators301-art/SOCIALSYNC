@@ -1,16 +1,16 @@
 # SOCIALSYNC – Database Overview
 
-**Project:** SOCIALSYNC – Intelligent NGO Resource, Campaign and Impact Management Platform  
-**Database Engine:** MongoDB Community Server 8.3 (local single-node replica set `rs0` planned) / MongoDB Atlas  
-**Database Name:** `socialsync_db`  
-**ODM:** Mongoose (`v9.x`) with TypeScript (`strict: true`)  
-**Status:** Phase 3 Schema & Foundation Implemented (**Live DB initialization pending explicit approval**)
+**Project:** SOCIALSYNC – Intelligent NGO Resource, Campaign and Impact Management Platform
+**Database Engine:** MongoDB Community Server 8.3 (local single-node replica set `rs0`) / MongoDB Atlas
+**Database Name:** `socialsync_db`
+**ODM:** Mongoose (`v9.x`) with TypeScript (`strict: true`)
+**Status:** Modules 1–6 Implemented & Verified against isolated `rs0` replica-set databases (`2027-01-02`)
 
 ---
 
 ## 1. Architectural Decisions Summary
 
-1. **21 Approved Collections (`camelCase` plural)** matching exact Mongoose model definitions in `backend/src/models/`.
+1. **23 Approved Collections (`camelCase` plural)** matching exact Mongoose model definitions in `backend/src/models/index.ts` (21 original collections plus `ngoMemberships` and `ngoInvitations` added in Subphase 4.4B).
 2. **Canonical `UPPER_SNAKE_CASE` Enums** centralized in `backend/src/constants/enums.ts`.
 3. **Integer Minor Currency Units (`*Minor`)** paired with ISO 4217 uppercase `currency` (default `'INR'`). Zero IEEE 754 floats for money.
 4. **Explicit Campaign Accounting:** `totalRaisedMinor`, `totalSpentMinor`, and `successfulDonationCount` (counts **successful donation records**, NOT distinct donors; distinct count computed on read via aggregation).
@@ -22,7 +22,7 @@
 
 ---
 
-## 2. Complete 21-Collection Registry & Ownership
+## 2. Complete 23-Collection Registry & Ownership
 
 | # | Collection | Model File | Owner | Mutability / Archival |
 |---|---|---|---|---|
@@ -47,3 +47,5 @@
 | 19 | `notifications` | `Notification.ts` | Member 1 | Recipient read-state |
 | 20 | `consentRecords` | `ConsentRecord.ts` | Member 1 | **Immutable versioned history** |
 | 21 | `auditLogs` | `AuditLog.ts` | Member 1 | **Immutable append-only** |
+| 22 | `ngoMemberships` | `NGOMembership.ts` | Member 1 / 4 | Soft-revoke (`REVOKED`), unique `(userId, ngoProfileId)` |
+| 23 | `ngoInvitations` | `NGOInvitation.ts` | Member 1 / 4 | Token-hashed (`tokenHash` only), lifecycle (`PENDING`/`ACCEPTED`/`REVOKED`/`EXPIRED`) |

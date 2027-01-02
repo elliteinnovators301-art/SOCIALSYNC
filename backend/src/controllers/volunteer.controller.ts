@@ -196,20 +196,39 @@ export function createVolunteerController(volunteerService: VolunteerService) {
       }
     },
 
+    async listTenantOpportunityShifts(req: Request, res: Response, next: NextFunction): Promise<void> {
+      try {
+        const scope = toTenantScope(req.tenantContext);
+        const result = await volunteerService.listTenantOpportunityShifts(
+          scope,
+          String(req.params.opportunityId)
+        );
+        res.status(HTTP_STATUS.OK).json({
+          success: true,
+          message: "Volunteer shifts retrieved",
+          requestId: req.requestId,
+          data: result,
+        });
+      } catch (err) {
+        next(err);
+      }
+    },
+
     async registerForShift(req: Request, res: Response, next: NextFunction): Promise<void> {
       try {
-        const body = (req.body ?? {}) as { initialStatus?: "PENDING" | "APPROVED" };
         const registration = await volunteerService.registerForShift({
           actor: req.user!,
           opportunityId: String(req.params.opportunityId),
           shiftId: String(req.params.shiftId),
-          initialStatus: body.initialStatus ?? "APPROVED",
           requestId: req.requestId,
           ipAddress: req.ip,
         });
         res.status(HTTP_STATUS.CREATED).json({
           success: true,
-          message: "Registered for volunteer shift",
+          message:
+            registration.status === "PENDING"
+              ? "Volunteer registration submitted for NGO approval"
+              : "Registered for volunteer shift",
           requestId: req.requestId,
           data: { registration },
         });

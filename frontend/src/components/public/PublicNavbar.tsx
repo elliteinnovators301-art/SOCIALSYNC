@@ -5,6 +5,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { Menu, ShieldCheck, X } from "lucide-react";
 import { useAuth } from "@/features/auth/hooks/useAuth";
+import { NotificationBellButton } from "@/features/notifications/components/NotificationBellButton";
 
 const NAV_LINKS = [
   { label: "Home", href: "/" },
@@ -60,12 +61,15 @@ export function PublicNavbar() {
         {/* Desktop actions */}
         <div className="hidden lg:flex items-center gap-2.5">
           {isAuthenticated && user ? (
-            <Link
-              href="/account"
-              className="inline-flex items-center gap-2 rounded-xl bg-forest-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-forest-700"
-            >
-              <span>{user.fullName.split(" ")[0]}</span>
-            </Link>
+            <>
+              <NotificationBellButton />
+              <Link
+                href="/account"
+                className="inline-flex items-center gap-2 rounded-xl bg-forest-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-forest-700"
+              >
+                <span>{user.fullName.split(" ")[0]}</span>
+              </Link>
+            </>
           ) : (
             <>
               <Link
@@ -84,20 +88,23 @@ export function PublicNavbar() {
           )}
         </div>
 
-        {/* Mobile menu button */}
-        <button
-          type="button"
-          onClick={() => setMobileOpen((prev) => !prev)}
-          aria-expanded={mobileOpen}
-          aria-label={mobileOpen ? "Close navigation menu" : "Open navigation menu"}
-          className="inline-flex h-10 w-10 items-center justify-center rounded-xl border border-surface-line text-ink-900 lg:hidden hover:bg-surface-soft"
-        >
-          {mobileOpen ? (
-            <X className="h-5 w-5" aria-hidden="true" />
-          ) : (
-            <Menu className="h-5 w-5" aria-hidden="true" />
-          )}
-        </button>
+        {/* Mobile controls */}
+        <div className="flex shrink-0 items-center gap-2 lg:hidden">
+          {isAuthenticated && user && <NotificationBellButton />}
+          <button
+            type="button"
+            onClick={() => setMobileOpen((prev) => !prev)}
+            aria-expanded={mobileOpen}
+            aria-label={mobileOpen ? "Close navigation menu" : "Open navigation menu"}
+            className="inline-flex h-10 w-10 items-center justify-center rounded-xl border border-surface-line text-ink-900 hover:bg-surface-soft"
+          >
+            {mobileOpen ? (
+              <X className="h-5 w-5" aria-hidden="true" />
+            ) : (
+              <Menu className="h-5 w-5" aria-hidden="true" />
+            )}
+          </button>
+        </div>
       </div>
 
       {/* Mobile collapsible menu */}
@@ -116,13 +123,22 @@ export function PublicNavbar() {
             ))}
             <div className="mt-3 flex flex-col gap-2 border-t border-surface-line pt-3">
               {isAuthenticated ? (
-                <Link
-                  href="/account"
-                  onClick={() => setMobileOpen(false)}
-                  className="inline-flex items-center justify-center rounded-xl bg-forest-600 px-4 py-2.5 text-sm font-semibold text-white"
-                >
-                  My Account
-                </Link>
+                <>
+                  <Link
+                    href="/notifications"
+                    onClick={() => setMobileOpen(false)}
+                    className="inline-flex items-center justify-center rounded-xl border border-surface-line bg-surface-soft px-4 py-2.5 text-sm font-semibold text-ink-900 hover:bg-white"
+                  >
+                    Notifications
+                  </Link>
+                  <Link
+                    href="/account"
+                    onClick={() => setMobileOpen(false)}
+                    className="inline-flex items-center justify-center rounded-xl bg-forest-600 px-4 py-2.5 text-sm font-semibold text-white"
+                  >
+                    My Account
+                  </Link>
+                </>
               ) : (
                 <>
                   <Link

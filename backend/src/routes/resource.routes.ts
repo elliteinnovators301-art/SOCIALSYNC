@@ -23,6 +23,7 @@ import {
   listModerationFulfillmentsQuerySchema,
   listRequirementsQuerySchema,
   listResourceRequestsQuerySchema,
+  listTenantFulfillmentsQuerySchema,
   listTransfersQuerySchema,
   ngoListingParamsSchema,
   ngoRequestParamsSchema,
@@ -80,6 +81,14 @@ export function createResourceRouter(
       query: listRequirementsQuerySchema,
     }),
     controller.listTenantRequirements
+  );
+  router.get(
+    "/ngos/:ngoId/requirements/eligible-options",
+    options.authenticate,
+    resolveTenant,
+    requirePermission(PERMISSIONS.FULFILLMENT_MANAGE_TENANT, "NGO"),
+    validateRequest({ params: ngoIdParamSchema }),
+    controller.listEligibleRequirementOptions
   );
   router.patch(
     "/ngos/:ngoId/requirements/:requirementId",
@@ -211,6 +220,17 @@ export function createResourceRouter(
   );
 
   // Fulfillments
+  router.get(
+    "/ngos/:ngoId/fulfillments",
+    options.authenticate,
+    resolveTenant,
+    requirePermission(PERMISSIONS.FULFILLMENT_MANAGE_TENANT, "NGO"),
+    validateRequest({
+      params: ngoIdParamSchema,
+      query: listTenantFulfillmentsQuerySchema,
+    }),
+    controller.listTenantFulfillments
+  );
   router.post(
     "/ngos/:ngoId/requirements/:requirementId/fulfillments",
     options.authenticate,

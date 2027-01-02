@@ -119,6 +119,10 @@ export interface PublicImpactReportDto {
   publishedAt?: string;
 }
 
+export type VolunteerRegistrationMode =
+  | "INSTANT_CONFIRMATION"
+  | "NGO_APPROVAL_REQUIRED";
+
 export interface PublicOpportunityDto {
   _id: string;
   ngoProfileId: string;
@@ -133,6 +137,7 @@ export interface PublicOpportunityDto {
     venue?: string;
     isRemote: boolean;
   };
+  registrationMode?: VolunteerRegistrationMode;
   requiredVolunteers: number;
   status: "OPEN";
 }

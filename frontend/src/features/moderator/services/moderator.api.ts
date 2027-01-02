@@ -243,6 +243,10 @@ export const moderatorApi = {
       action?: string;
       entityType?: string;
       ngoProfileId?: string;
+      actorUserId?: string;
+      entityId?: string;
+      fromDate?: string;
+      toDate?: string;
       sortBy?: "timestamp";
       sortOrder?: "asc" | "desc";
     } = {}
@@ -259,6 +263,7 @@ export const moderatorApi = {
       limit?: number;
       role?: UserRole;
       accountStatus?: AccountStatus;
+      search?: string;
       sortBy?: "createdAt" | "email" | "fullName";
       sortOrder?: "asc" | "desc";
     } = {}
@@ -303,14 +308,5 @@ export const moderatorApi = {
         body,
       }
     );
-  },
-
-  getUnreadNotificationCount(): Promise<
-    ApiSuccessEnvelope<{ unreadCount: number }>
-  > {
-    return apiRequest<{ unreadCount: number }>("/notifications/unread-count", {
-      method: "GET",
-      withAuth: true,
-    });
   },
 };

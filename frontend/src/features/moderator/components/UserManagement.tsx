@@ -91,6 +91,8 @@ export function UserManagement() {
 
   const [roleFilter, setRoleFilter] = useState<"" | UserRole>("");
   const [statusFilter, setStatusFilter] = useState<"" | AccountStatus>("");
+  const [searchInput, setSearchInput] = useState("");
+  const [appliedSearch, setAppliedSearch] = useState("");
   const [sortBy, setSortBy] = useState<UserSortBy>("createdAt");
   const [sortOrder, setSortOrder] = useState<"desc" | "asc">("desc");
   const [page, setPage] = useState(1);
@@ -158,6 +160,7 @@ export function UserManagement() {
         sortOrder,
         role: roleFilter || undefined,
         accountStatus: statusFilter || undefined,
+        search: appliedSearch || undefined,
       });
 
       if (reqIdRef.current !== reqId) return;
@@ -186,7 +189,7 @@ export function UserManagement() {
         setLoading(false);
       }
     }
-  }, [page, sortBy, sortOrder, roleFilter, statusFilter]);
+  }, [page, sortBy, sortOrder, roleFilter, statusFilter, appliedSearch]);
 
   useEffect(() => {
     void loadUsers();
@@ -447,6 +450,51 @@ export function UserManagement() {
 
       {/* Filters toolbar */}
       <div className="rounded-2xl border border-surface-line bg-white p-4 space-y-4 sm:p-5">
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            setAppliedSearch(searchInput.trim());
+            setPage(1);
+          }}
+          className="flex flex-wrap items-end gap-2"
+        >
+          <div className="min-w-[220px] flex-1 space-y-1">
+            <label
+              htmlFor="users-search-input"
+              className="block text-xs font-semibold text-ink-700"
+            >
+              Search by name or email
+            </label>
+            <input
+              id="users-search-input"
+              type="search"
+              value={searchInput}
+              onChange={(e) => setSearchInput(e.target.value)}
+              maxLength={120}
+              placeholder="e.g., Meera or meera@example.org"
+              className="w-full rounded-xl border border-surface-line bg-surface-soft px-3 py-2 text-sm text-ink-900 placeholder:text-ink-400 focus:border-forest-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-forest-600/20"
+            />
+          </div>
+          <button
+            type="submit"
+            className="inline-flex items-center justify-center rounded-xl bg-forest-600 px-4 py-2 text-xs font-semibold text-white transition hover:bg-forest-700"
+          >
+            Search
+          </button>
+          {(appliedSearch || searchInput) && (
+            <button
+              type="button"
+              onClick={() => {
+                setSearchInput("");
+                setAppliedSearch("");
+                setPage(1);
+              }}
+              className="inline-flex items-center justify-center rounded-xl border border-surface-line bg-white px-3.5 py-2 text-xs font-semibold text-ink-700 transition hover:bg-surface-soft"
+            >
+              Clear
+            </button>
+          )}
+        </form>
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
           <div className="space-y-1">
             <label

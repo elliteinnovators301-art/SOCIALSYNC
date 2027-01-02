@@ -4,7 +4,7 @@ import { Writable } from "node:stream";
 import { describe, expect, it } from "vitest";
 import { createApp } from "../../src/app";
 import { loadEnv } from "../../src/config/env";
-import { createLogger } from "../../src/lib/logger";
+import { createLogger, sanitizeLogUrl } from "../../src/lib/logger";
 import { errorHandler } from "../../src/middleware/errorHandler";
 import { createDevOutboxRouter } from "../../src/routes/devOutbox.routes";
 import {
@@ -16,7 +16,10 @@ import {
   createDevEmailOutbox,
   isDevEmailOutboxActive,
 } from "../../src/services/devEmailOutbox";
-import { DisabledEmailService } from "../../src/services/email.service";
+import {
+  buildNgoInvitationEmailContent,
+  DisabledEmailService,
+} from "../../src/services/email.service";
 
 const baseAuthEnv = {
   corsAllowedOrigins: ["http://localhost:3000"],
@@ -253,6 +256,7 @@ describe("Development email outbox behavior & security", () => {
         devOutbox: outbox,
         emailService: new DisabledEmailService(),
         now: () => clock,
+        recordRegistrationConsent: async () => {},
       },
     });
 
@@ -261,6 +265,7 @@ describe("Development email outbox behavior & security", () => {
       fullName: "Dev Tester",
       email: "dev.tester@example.org",
       password: "StrongPassword1!",
+      acceptTerms: true,
     });
     expect(reg.status).toBe(201);
     expect(reg.body.data.emailDelivery).toEqual({
@@ -288,12 +293,19 @@ describe("Development email outbox behavior & security", () => {
     expect(wrongPurpose.status).toBe(404);
     expect(wrongPurpose.headers["cache-control"]).toBe("no-store");
 
-    // Excluded purpose (ngo_invitation) must be rejected.
-    const inviteAttempt = await request(app).get(
+    // ngo_invitation is now supported (404 when no invitation exists yet).
+    const inviteEmpty = await request(app).get(
       "/api/v1/dev/email-outbox?email=dev.tester@example.org&purpose=ngo_invitation"
     );
-    expect(inviteAttempt.status).toBe(400);
-    expect(inviteAttempt.headers["cache-control"]).toBe("no-store");
+    expect(inviteEmpty.status).toBe(404);
+    expect(inviteEmpty.headers["cache-control"]).toBe("no-store");
+
+    // Unsupported purposes must still be rejected.
+    const unsupported = await request(app).get(
+      "/api/v1/dev/email-outbox?email=dev.tester@example.org&purpose=unknown_purpose"
+    );
+    expect(unsupported.status).toBe(400);
+    expect(unsupported.headers["cache-control"]).toBe("no-store");
 
     // Consume verification token -> outbox entry cleared and single-use preserved.
     const verifyRes = await request(app)
@@ -425,12 +437,14 @@ describe("Development email outbox behavior & security", () => {
       repo,
       devOutbox: outbox,
       emailService: new DisabledEmailService(),
+      recordRegistrationConsent: async () => {},
     });
 
     await authService.register({
       fullName: "Log Check",
       email: "logcheck@example.org",
       password: "StrongPassword1!",
+      acceptTerms: true,
     });
     const verifyEntry = outbox.getLatest(
       "logcheck@example.org",
@@ -438,5 +452,268 @@ describe("Development email outbox behavior & security", () => {
     )!;
     testLogger.info({ event: "probe", token: verifyEntry.token });
     expect(loggedOutput).not.toContain(verifyEntry.token);
+
+    // Additional invitation redaction checks: rawToken, tokenHash, invitationToken, URL query token
+    const inviteSecret = "INVITE_RAW_SECRET_9876543210";
+    const inviteHash = "f".repeat(64);
+    testLogger.info({
+      event: "invite_probe",
+      rawToken: inviteSecret,
+      tokenHash: inviteHash,
+      invitationToken: inviteSecret,
+    });
+    expect(loggedOutput).not.toContain(inviteSecret);
+    expect(loggedOutput).not.toContain(inviteHash);
+    expect(
+      sanitizeLogUrl(`/invitations/accept?token=${inviteSecret}&tab=details`)
+    ).toBe("/invitations/accept?token=%5BREDACTED%5D&tab=details");
+    expect(
+      sanitizeLogUrl(`/api/v1/dev/email-outbox?email=a%40b.org&purpose=ngo_invitation`)
+    ).toBe(`/api/v1/dev/email-outbox?email=a%40b.org&purpose=ngo_invitation`);
+  });
+
+  it("supports ngo_invitation outbox entries, scoped clear, trailing-slash normalization, and template metadata", async () => {
+    const clock = new Date("2026-12-28T10:00:00.000Z");
+    const outbox = createDevEmailOutbox({
+      clientUrl: "http://localhost:3000///",
+      now: () => clock,
+    });
+
+    outbox.record({
+      purpose: "ngo_invitation",
+      to: "Invitee@Example.org",
+      rawToken: "invite-tok-v1",
+      expiresAt: new Date(clock.getTime() + 72 * 3_600_000),
+      ngoName: "Seva Care",
+      role: "COORDINATOR",
+      invitationId: "inv-aaa",
+      tokenVersion: 1,
+    });
+
+    const app = express();
+    app.use((req, _res, next) => {
+      Object.defineProperty(req.socket, "remoteAddress", {
+        value: "127.0.0.1",
+        configurable: true,
+      });
+      next();
+    });
+    app.use("/api/v1/dev", createDevOutboxRouter({ outbox }));
+    app.use(errorHandler);
+
+    const res = await request(app).get(
+      "/api/v1/dev/email-outbox?email=invitee@example.org&purpose=ngo_invitation"
+    );
+    expect(res.status).toBe(200);
+    expect(res.headers["cache-control"]).toBe("no-store");
+    expect(res.body.data.actionUrl).toBe(
+      "http://localhost:3000/invitations/accept?token=invite-tok-v1"
+    );
+    expect(res.body.data.ngoName).toBe("Seva Care");
+    expect(res.body.data.role).toBe("COORDINATOR");
+    expect(res.body.data.invitationId).toBe("inv-aaa");
+    expect(res.body.data.tokenVersion).toBe(1);
+
+    // Mismatched invitationId / tokenVersion must NOT clear the active entry.
+    expect(
+      outbox.clear("invitee@example.org", "ngo_invitation", {
+        invitationId: "inv-other",
+      })
+    ).toBe(false);
+    expect(
+      outbox.clear("invitee@example.org", "ngo_invitation", {
+        invitationId: "inv-aaa",
+        tokenVersion: 99,
+      })
+    ).toBe(false);
+    expect(outbox.getLatest("invitee@example.org", "ngo_invitation")?.token).toBe(
+      "invite-tok-v1"
+    );
+
+    // Matching invitationId + tokenVersion clears the entry cleanly.
+    expect(
+      outbox.clear("invitee@example.org", "ngo_invitation", {
+        invitationId: "inv-aaa",
+        tokenVersion: 1,
+      })
+    ).toBe(true);
+    expect(outbox.getLatest("invitee@example.org", "ngo_invitation")).toBeNull();
+
+    // Verify email template includes NGO name, inviter, role, canonical link, expiry, and notice.
+    const content = buildNgoInvitationEmailContent({
+      ngoName: "Seva Care",
+      inviterName: "Asha Owner",
+      role: "COORDINATOR",
+      actionUrl: "http://localhost:3000/invitations/accept?token=invite-tok-v1",
+      expiresAt: new Date(clock.getTime() + 72 * 3_600_000),
+    });
+    expect(content.subject).toContain("Seva Care");
+    expect(content.text).toContain("Asha Owner");
+    expect(content.text).toContain("COORDINATOR");
+    expect(content.text).toContain(
+      "http://localhost:3000/invitations/accept?token=invite-tok-v1"
+    );
+    expect(content.html).toContain("Asha Owner");
+    expect(content.html).toContain("Security notice");
+  });
+
+  it("INV-01 & INV-04: isolates concurrent multi-NGO invitations to the same email and enforces monotonic version & tombstone guards", async () => {
+    let clock = new Date("2027-01-01T10:00:00.000Z");
+    const outbox = createDevEmailOutbox({
+      clientUrl: "http://localhost:3000",
+      now: () => clock,
+    });
+
+    // 1. Same email invited by NGO A and NGO B with different roles & expiries.
+    expect(
+      outbox.record({
+        purpose: "ngo_invitation",
+        to: "shared@example.org",
+        rawToken: "token-ngo-a-v1",
+        expiresAt: new Date(clock.getTime() + 60_000),
+        ngoName: "NGO Alpha",
+        role: "COORDINATOR",
+        invitationId: "inv-alpha",
+        tokenVersion: 1,
+      })
+    ).toBe(true);
+    expect(
+      outbox.record({
+        purpose: "ngo_invitation",
+        to: "shared@example.org",
+        rawToken: "token-ngo-b-v1",
+        expiresAt: new Date(clock.getTime() + 300_000),
+        ngoName: "NGO Beta",
+        role: "FINANCE_MANAGER",
+        invitationId: "inv-beta",
+        tokenVersion: 1,
+      })
+    ).toBe(true);
+
+    expect(outbox.size()).toBe(2);
+
+    const app = express();
+    app.use((req, _res, next) => {
+      Object.defineProperty(req.socket, "remoteAddress", {
+        value: "127.0.0.1",
+        configurable: true,
+      });
+      next();
+    });
+    app.use("/api/v1/dev", createDevOutboxRouter({ outbox }));
+    app.use(errorHandler);
+
+    // 2. Both entries are independently retrievable via invitationId and listed in entries[].
+    const resA = await request(app).get(
+      "/api/v1/dev/email-outbox?email=shared@example.org&purpose=ngo_invitation&invitationId=inv-alpha"
+    );
+    const resB = await request(app).get(
+      "/api/v1/dev/email-outbox?email=shared@example.org&purpose=ngo_invitation&invitationId=inv-beta"
+    );
+    expect(resA.status).toBe(200);
+    expect(resA.headers["cache-control"]).toBe("no-store");
+    expect(resA.body.data.token).toBe("token-ngo-a-v1");
+    expect(resA.body.data.ngoName).toBe("NGO Alpha");
+    expect(resA.body.data.role).toBe("COORDINATOR");
+
+    expect(resB.status).toBe(200);
+    expect(resB.body.data.token).toBe("token-ngo-b-v1");
+    expect(resB.body.data.ngoName).toBe("NGO Beta");
+    expect(resB.body.data.role).toBe("FINANCE_MANAGER");
+
+    // Wrong email cannot read inv-alpha.
+    const wrongEmail = await request(app).get(
+      "/api/v1/dev/email-outbox?email=other@example.org&purpose=ngo_invitation&invitationId=inv-alpha"
+    );
+    expect(wrongEmail.status).toBe(404);
+
+    // invitationId rejected for non-invitation purposes.
+    const badPurpose = await request(app).get(
+      "/api/v1/dev/email-outbox?email=shared@example.org&purpose=email_verification&invitationId=inv-alpha"
+    );
+    expect(badPurpose.status).toBe(400);
+
+    const listRes = await request(app).get(
+      "/api/v1/dev/email-outbox?email=shared@example.org&purpose=ngo_invitation"
+    );
+    expect(listRes.status).toBe(200);
+    expect(listRes.body.data.entries).toHaveLength(2);
+    expect(listRes.body.data.entries.map((e: { invitationId: string }) => e.invitationId)).toEqual([
+      "inv-beta",
+      "inv-alpha",
+    ]);
+
+    // 3. Reissuing NGO A updates ONLY NGO A; NGO B remains unchanged.
+    expect(
+      outbox.record({
+        purpose: "ngo_invitation",
+        to: "shared@example.org",
+        rawToken: "token-ngo-a-v2",
+        expiresAt: new Date(clock.getTime() + 120_000),
+        ngoName: "NGO Alpha",
+        role: "COORDINATOR",
+        invitationId: "inv-alpha",
+        tokenVersion: 2,
+      })
+    ).toBe(true);
+    expect(outbox.getByInvitationId("inv-alpha")?.token).toBe("token-ngo-a-v2");
+    expect(outbox.getByInvitationId("inv-beta")?.token).toBe("token-ngo-b-v1");
+
+    // 4. Stale lower tokenVersion (v1) CANNOT overwrite v2.
+    expect(
+      outbox.record({
+        purpose: "ngo_invitation",
+        to: "shared@example.org",
+        rawToken: "token-ngo-a-v1-stale",
+        expiresAt: new Date(clock.getTime() + 120_000),
+        ngoName: "NGO Alpha",
+        role: "COORDINATOR",
+        invitationId: "inv-alpha",
+        tokenVersion: 1,
+      })
+    ).toBe(false);
+    expect(outbox.getByInvitationId("inv-alpha")?.token).toBe("token-ngo-a-v2");
+
+    // 5. Revoking/clearing NGO A clears ONLY NGO A and tombstones it against late writes.
+    expect(
+      outbox.clear("shared@example.org", "ngo_invitation", {
+        invitationId: "inv-alpha",
+        tombstone: true,
+      })
+    ).toBe(true);
+    expect(outbox.getByInvitationId("inv-alpha")).toBeNull();
+    expect(outbox.getByInvitationId("inv-beta")?.token).toBe("token-ngo-b-v1");
+
+    // Delayed capture for tombstoned inv-alpha is strictly rejected.
+    expect(
+      outbox.record({
+        purpose: "ngo_invitation",
+        to: "shared@example.org",
+        rawToken: "token-ngo-a-v3-late",
+        expiresAt: new Date(clock.getTime() + 120_000),
+        ngoName: "NGO Alpha",
+        role: "COORDINATOR",
+        invitationId: "inv-alpha",
+        tokenVersion: 3,
+      })
+    ).toBe(false);
+    expect(outbox.getByInvitationId("inv-alpha")).toBeNull();
+
+    // 6. Expiry of one entry does not affect the other.
+    expect(
+      outbox.record({
+        purpose: "ngo_invitation",
+        to: "shared@example.org",
+        rawToken: "token-ngo-c-short",
+        expiresAt: new Date(clock.getTime() + 10_000),
+        ngoName: "NGO Gamma",
+        role: "CAMPAIGN_MANAGER",
+        invitationId: "inv-gamma",
+        tokenVersion: 1,
+      })
+    ).toBe(true);
+    clock = new Date(clock.getTime() + 20_000);
+    expect(outbox.getByInvitationId("inv-gamma")).toBeNull();
+    expect(outbox.getByInvitationId("inv-beta")?.token).toBe("token-ngo-b-v1");
   });
 });

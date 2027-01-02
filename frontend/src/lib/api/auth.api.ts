@@ -1,10 +1,12 @@
 import type {
   AuthSessionData,
+  ChangePasswordPayload,
   LoginPayload,
   RegisterPayload,
   RegisterResponseData,
   ResetPasswordPayload,
   SafeUserDto,
+  UpdateProfilePayload,
 } from "@/features/auth/types/auth.types";
 import { apiRequest, type ApiSuccessEnvelope } from "./api-client";
 
@@ -93,6 +95,28 @@ export const authApi = {
     return apiRequest<{ user: SafeUserDto }>("/auth/me", {
       method: "GET",
       withAuth: true,
+    });
+  },
+
+  updateMe(
+    payload: UpdateProfilePayload
+  ): Promise<ApiSuccessEnvelope<{ user: SafeUserDto }>> {
+    return apiRequest<{ user: SafeUserDto }>("/auth/me", {
+      method: "PATCH",
+      body: payload,
+      withAuth: true,
+      retryOnUnauthorized: false,
+    });
+  },
+
+  changePassword(
+    payload: ChangePasswordPayload
+  ): Promise<ApiSuccessEnvelope<undefined>> {
+    return apiRequest<undefined>("/auth/change-password", {
+      method: "POST",
+      body: payload,
+      withAuth: true,
+      retryOnUnauthorized: false,
     });
   },
 };

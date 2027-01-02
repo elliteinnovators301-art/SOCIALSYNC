@@ -19,6 +19,7 @@ import { buildUniqueSlug } from "../utils/slug";
 import { isValidObjectIdString, withTenantFilter } from "../utils/tenantQuery";
 import { recordAuditLog } from "./audit.service";
 import { evaluateSeparationOfDuties } from "./authorization.service";
+import { verifyActiveConsentRecordIds } from "./consent.helper";
 import {
   defaultNotificationService,
   type NotificationService,
@@ -586,6 +587,11 @@ export function createCampaignService(deps: CampaignServiceDeps = {}) {
         throw ApiError.notFound("Campaign not found");
       }
 
+      const verifiedConsentIds = await verifyActiveConsentRecordIds({
+        consentRecordIds: input.dto.consentRecordIds ?? [],
+        campaignId: campaignObjId,
+      });
+
       const created = await CampaignUpdate.create({
         campaignId: campaignObjId,
         ngoProfileId: input.scope.ngoProfileId,
@@ -596,9 +602,7 @@ export function createCampaignService(deps: CampaignServiceDeps = {}) {
           ? { milestoneLabel: input.dto.milestoneLabel }
           : {}),
         mediaUrls: input.dto.mediaUrls ?? [],
-        consentRecordIds: (input.dto.consentRecordIds ?? []).map(
-          (id) => new Types.ObjectId(id)
-        ),
+        consentRecordIds: verifiedConsentIds,
         updateDate: new Date(),
       });
 
@@ -624,10 +628,11 @@ export function createCampaignService(deps: CampaignServiceDeps = {}) {
 
     async listModerationCampaigns(
       pagination: ParsedPagination,
-      filters: { status?: CampaignStatus } = {}
+      filters: { status?: CampaignStatus; category?: CampaignCategory } = {}
     ): Promise<PaginatedResult<TenantCampaignDto>> {
       const query: Record<string, unknown> = { isDeleted: false };
       if (filters.status) query.status = filters.status;
+      if (filters.category) query.category = filters.category;
 
       const [rows, total] = await Promise.all([
         Campaign.find(query)

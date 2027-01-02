@@ -20,7 +20,7 @@ import {
   type DashboardNavItem,
 } from "@/components/layout/DashboardShell";
 import { useAuth } from "@/features/auth/hooks/useAuth";
-import { useModeratorUnreadCount } from "../hooks/useModeratorHooks";
+import { NotificationBellButton } from "@/features/notifications/components/NotificationBellButton";
 
 interface PageMeta {
   title: string;
@@ -110,8 +110,7 @@ export function ModeratorLayoutClient({
   children: React.ReactNode;
 }) {
   const pathname = usePathname();
-  const { user, isAuthenticated } = useAuth();
-  const unreadCount = useModeratorUnreadCount(isAuthenticated);
+  const { user } = useAuth();
   const meta = resolveModeratorHeader(pathname);
 
   const navItems: DashboardNavItem[] = [
@@ -159,6 +158,7 @@ export function ModeratorLayoutClient({
   ];
 
   const secondaryNavItems: DashboardNavItem[] = [
+    { label: "Notifications", href: "/notifications", icon: Bell, exact: true },
     { label: "My Account", href: "/account", icon: User, exact: true },
   ];
 
@@ -178,20 +178,7 @@ export function ModeratorLayoutClient({
         brandHref="/moderator"
         navItems={navItems}
         secondaryNavItems={secondaryNavItems}
-        headerActions={
-          <span
-            aria-label={
-              unreadCount > 0
-                ? `${unreadCount} unread notifications`
-                : "No unread notifications"
-            }
-            title="Full Notification Center coming in Module 6"
-            className="inline-flex items-center gap-1.5 rounded-xl border border-surface-line bg-surface-soft px-3 py-2 text-xs font-semibold text-ink-700"
-          >
-            <Bell className="h-3.5 w-3.5 text-forest-700" aria-hidden="true" />
-            <span>{unreadCount}</span>
-          </span>
-        }
+        headerActions={<NotificationBellButton />}
       >
         {children}
       </DashboardShell>
